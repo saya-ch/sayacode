@@ -1,5 +1,24 @@
 # 更新日志
 
+## 3.3.0（2026-11-07）
+
+- 修复 3.2.8 引入的阻断性回归：两个检索工具把 `runtime: ToolRuntime | None` 当成普通入参，pydantic 无法为其生成 JSON schema，`glob_search` / `grep_search` 在装配阶段即 `run.failed`，3.2.8 产品完全不可用（实测 12 个 trial 全部在 2 秒内失败）。改为 `Annotated[ToolRuntime | None, InjectedToolArg]`，由框架注入且不进 schema，模型可见参数恢复为 `pattern`、`path` 等原始类型；新增 `tests/tools/test_search_tool_schema.py`（7 例）锁住 schema 可生成、注入参数不外露、工具仍可用，变异检验撤掉 `InjectedToolArg` 后 4 个用例变红。
+- 移除 3.2.8 新增的 `ExploreBudgetMiddleware`、`Profile.explore_read_budget` 字段及其测试。理由是它治症状不治病因：对照 OpenCode 的 `system.txt`（756 字符）与 Codex 的 `instructions_template`，两者都没有「何时停止探索」这类规则，不靠运行时催促，靠的是不把模型推向过度探索；根因假设因此改为「提示词与静态上下文在怂恿多读少写」（本仓库约束性语言 9 处、鼓励批量只读 1 条、收敛指导 0 处）。它同时有害：实测把 tutao r2 从通过变成失败，且单 trial 最长跑到 51 分钟。
+- 重构 TodoList 提示：6,502 → 1,148 字符（-82%），常开。先量清构成：6,502 字符里 81% 是 LangChain 框架默认文案（`WRITE_TODOS_SYSTEM_PROMPT` 1,370 + `WRITE_TODOS_TOOL_DESCRIPTION` 3,873），自研只追加 1,259，因此按 OpenCode 的 `todowrite.txt`（512 字符）重写，不再拼接框架默认。删去重复说教（「简单任务不要用」说了 5 次、「完成后标记」说了 6 次、「最终答案位置」在两个常量里各说一遍），保留全部有行为约束力的条目：何时用与何时跳过、状态标记、不得在 partial/blocked/unverified 时标记完成、不得并行调用 `write_todos`、最终答案必须在最后一次 `write_todos` 之后、子 agent 完成是证据而非自动验收。由 `tests/agent/test_todo_prompt_budget.py`（10 例）锁定，拼回框架默认或删掉防虚报规则都会变红。
+- 发布注意：TodoList 提示压缩的效果尚未跑数据验证，发布说明中不能写成已验证有效；对照组已有（3.2.8 原提示词 + noise-100k = 8/12），跑数据是同版本对照的下一步。
+
+## 3.2.8（2026-11-07，**未发布**）
+
+- 新增探索预算护栏 `ExploreBudgetMiddleware`（`Profile.explore_read_budget`，默认 None 关闭，属行为改动但不默认启用）：统计本轮最近一次真人请求之后的只读工具调用（`read_file`、`list_directory`、`grep_search`、`glob_search`、`analyze_project`），达到预算（默认 12）且尚未写过文件时注入一条「现在就改，或说清还缺什么、只做一次针对性读取」的提醒，最多 nudge 2 次；本轮已发生写操作（`write_file`、`search_replace`、`delete_file`）则完全不动作。动机来自 noise-100k 实测：12 个 trial 中 2 个从头到尾 0 次写、产 0 字节 patch，3 个分别到第 29/33/42 个动作才首次落笔，而同样 6 题在短上下文下 12/12 全过，说明不是「不会做」而是缺少收敛机制；护栏效果尚未验证。该中间件在 3.3.0 被移除。
+- 新增检索输出上限：`grep_search` 单次实测返回 125,622 字符（约 3 万到 4 万 token），`glob_search` 同样直接透传官方中间件的完整输出，一次调用就能吃掉大半上下文并触发摘要压缩。改为超过 20,000 字符时保留头部截断，并附原始规模与可执行的缩小范围建议（加 include 过滤、用更精确的 pattern、先 `output_mode=count` 定位文件）；两个检索工具同时接入产品统一的 `_limited` 限流，超限转存输出文件并只回预览（模型可用 `read_output_file` 读全文），运行时上下文缺失时退回 20,000 字符截断兜底。该改动默认生效。
+- 修复检索的 20,000 字符上限在运行时从未生效：`_bounded_output` 直接走按 `output_limit_bytes`（默认 64KB）判定的 `_limited`，比 20k 宽三倍多，导致 `MAX_SEARCH_OUTPUT_CHARS` 与「请缩小范围」提示语只在单测里执行。改为先按 20k 字符截断，再交给 `_limited` 作字节兜底。
+- 修复审计记录里的工具失败信号缺失：`error_type` 只覆盖异常路径。`ToolErrorMiddleware` 把工具异常转述成 `Tool failed: ...` 字符串喂回模型，这类调用在下游表现为一次成功的 `tool.completed`；而 `execute_command` 以 `exit_code != 0` 或 `timed_out=True` 正常返回时 `ToolMessage.status` 仍是 success，于是构建失败、测试失败、命令不存在、超时在审计里全部是 `error_type=null`（评测侧实测 3,865 次工具调用零失败记录，行为分析因此缺掉一半）。新增 `_output_failed()` 识别 dict、Python repr 字符串、JSON 字符串三种形态里的退出码与超时，`tool.completed` 事件带出 `tool_failed`；被 middleware 转述的失败（kind 为 `tool.failed` 或输出以 `Tool failed:` 开头）记为 `error_type=tool_error`。
+- 收紧 `CompletionGuardMiddleware` 判据（`Profile.completion_guard`，自 3.2.6 起默认关闭）：本轮已发生过写操作（`write_file`、`search_replace`、`delete_file`）时不再催促，此时纯文本收尾更可能是总结而非空转，避免把已完成的任务逼着继续跑、成本翻倍；只读活动后的纯文本收尾仍会催促。nudge 提示词由命令式改为中性简洁：「任务若仍有未完成部分，继续并验证；否则给出最终答案」。
+- 文档：消除「两份权威」。产品仓 `docs/evaluation/README.md` 自称评测的唯一入口与结论台账，仍写 v3.2.4 的「24 题 / 14 通过 / 70.0%」，与 bench 的 `RESULTS-LEDGER`（3.2.5 78.8% / 3.2.7 76.2%）并存且互不解释。顶部加归档横幅指明当前权威数字在 bench 台账，用六维对照表（模型、题集、分母、制品、判分口径、缺失处理）说明两套数字不可比较，并把 §2 标题改为「历史基线」。
+- 文档：修复一条台账级证据链断裂并澄清术语。`docs/evaluation/README.md` 原把「dev 8/8、holdout 20/20 饱和」记在 10-21 并引用当天文档，实际出处是 `2026-10-28-iteration-01.md`，已拆为 10-21（多 agent 对照 65.0%/63.3%）与 10-28（饱和确认）两行，各引正确文档与行号；新增术语表区分产品 evals、本文件与 bench 三处三义的 holdout。同时把 `docs/evaluation/` 从 `.gitignore` 移出纳入版本控制（18 份文档此前从未进入 git，而它们是 bench 结论的证据链），并修掉三个文档里 `](../src/...)` 少一级 `../` 的 25 处死链，产品仓 70 份 md 死链归零。
+- 发布注意：本版本含检索限流等行为改动，验证护栏效果时不能用 3.2.7 做对照，必须用「3.2.8 + 护栏开」对「3.2.8 + 护栏关」的同版本对照。
+- **已知问题（本版本因此从未发布）**：两个检索工具的 `runtime: ToolRuntime | None` 被当成普通工具入参，pydantic 无法为其生成 JSON schema，worker 在装配阶段即 `run.failed`，**产品完全不可用**（实测 12 个 trial 全部在 2 秒内失败）。根因与修复见 3.3.0 第一条。因此本版本**没有打 tag、没有进入 PyPI**，由 3.3.0 直接取代；如需追溯检索限流这批改动，请读 3.3.0。
+
 ## 3.2.7（2026-11-04）
 
 - 修复 `tests/tools/test_file_search_paths.py` 中依赖 Python 3.13 glob 语义的断言：glob 尾段 `**` 自 3.13 起才同时返回文件与目录，3.11/3.12 只返回目录并被官方实现过滤为 `No files found`，导致 3.11/3.12 的 CI 发布门禁长期失败。测试改用 `**/network/icx/**/*.py`，三个支持版本行为一致。
