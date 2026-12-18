@@ -48,6 +48,12 @@ Agent 循环由 LangChain `create_agent` 构建，工具调度、消息、待办
 
 ## 快速开始
 
+### 桌面应用（推荐）
+
+可从 [GitHub Releases](https://github.com/saya-ch/sayacode/releases) 下载对应平台安装包（支持 Windows、macOS、Linux），内置 Python 运行时与 Web 工作台，开箱即用并支持应用内更新检查。
+
+### Python 包安装
+
 支持 **Windows / Linux** 与 **Python 3.11–3.13**。安装发行包不需要 Node.js：
 
 ```bash
@@ -334,7 +340,7 @@ uv sync --locked --extra dev
 uv run sayacode --workspace .
 ```
 
-修改前端或重建资源时需要 Node.js；已构建资源随 Python 包分发，安装 wheel 和启动无需 Node.js。
+修改前端或重建资源时需要 Node.js；已构建资源随 Python 包分发，安装 wheel 和启动无需 Node.js。构建桌面外壳需要 Rust 与 PyInstaller（见 `packaging/build_backend.ps1` 与 `src-tauri/`）。
 
 ```bash
 uv run --no-sync python -m pytest -q
