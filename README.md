@@ -1,7 +1,5 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/saya-ch/sayacode/main/assets/sayacode.gif" alt="SAYACODE 三维 ASCII 动画" width="100%">
-
-  <h1>SAYACODE</h1>
   <p><strong>可规划、可协作、可恢复的本机编程 Agent。</strong></p>
   <p>从理解代码到实施、验证与交付，让长任务在独立线程中持续推进，让每一步都有状态可查。</p>
 
