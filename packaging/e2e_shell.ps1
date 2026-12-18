@@ -1,6 +1,6 @@
 $root = Split-Path $PSScriptRoot -Parent
 $env:SAYACODE_HOME = "$root\packaging\build\home"
-$env:SAYACODE_BACKEND_DIR = "$root\packaging\build\dist\sayacode"
+$env:SAYACODE_BACKEND_DIR = "$root\packaging\build\dist"
 $env:SAYACODE_WEBVIEW_DIR = "$root\packaging\build\webview-data"
 $exe = "$root\src-tauri\target\debug\sayacode-desktop.exe"
 $p = Start-Process $exe -PassThru -RedirectStandardOutput "$root\packaging\build\shell.out" -RedirectStandardError "$root\packaging\build\shell.err"

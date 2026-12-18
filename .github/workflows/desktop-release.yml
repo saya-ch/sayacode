@@ -20,8 +20,6 @@ jobs:
             args: ""
           - os: macos-latest # Apple Silicon
             args: "--target aarch64-apple-darwin"
-          - os: macos-13 # Intel
-            args: "--target x86_64-apple-darwin"
           - os: ubuntu-22.04
             args: ""
     runs-on: ${{ matrix.os }}
@@ -50,12 +48,12 @@ jobs:
           python -m pip install uv==0.12.5
           uv sync --locked
           uv run --no-sync --with pyinstaller pyinstaller packaging/entry.py \
-            --name sayacode --onedir --noconfirm \
+            --name sayacode --onefile --noconfirm \
             --distpath packaging/build/dist --workpath packaging/build/work \
             --specpath packaging/build --paths src \
             --collect-data sayacode --collect-submodules sayacode --copy-metadata sayacode
-          mkdir -p src-tauri/resources
-          cp -R packaging/build/dist/sayacode src-tauri/resources/backend
+          mkdir -p src-tauri/resources/backend
+          cp packaging/build/dist/sayacode* src-tauri/resources/backend/
 
       - name: 后端冒烟测试
         shell: bash
@@ -72,7 +70,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ contains(matrix.os, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ contains(matrix.os, 'macos') && 'aarch64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -84,13 +82,6 @@ jobs:
           # 更新包签名密钥：`tauri signer generate` 生成，私钥放入仓库 Secrets。
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # 以下为可选的系统级签名；未配置时安装包仍可生成，但系统会提示未知发布者。
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: src-tauri
           tagName: desktop-v__VERSION__
@@ -98,6 +89,5 @@ jobs:
           releaseBody: "桌面版安装包。更新说明见 CHANGELOG.md。"
           releaseDraft: true
           prerelease: false
-          uploadUpdaterJson: true
+          includeUpdaterJson: true
           args: ${{ matrix.args }}
-
