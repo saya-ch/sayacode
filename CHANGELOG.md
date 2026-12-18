@@ -1,5 +1,13 @@
 # 更新日志
 
+## 3.4.0（2026-12-18）
+
+- 新增跨平台桌面应用支持（Tauri 2 + PyInstaller 后端）：
+  - 新增 `src-tauri/` 桌面外壳与 `packaging/` 后端打包脚本，自动拉起 `sayacode` 本地服务并在退出或异常终止时（Windows Job Object）清理子进程。
+  - 接入 `tauri-plugin-updater` 自动更新与签名校验，支持任务运行期间弹窗提示而不静默重启；扩展 `scripts/check_release.py` 校验 Python 与桌面外壳版本号一致。
+  - 新增 `.github/workflows/desktop-release.yml`，打 `desktop-v*` 标签时自动构建 Windows、macOS（Apple Silicon / Intel）与 Linux 安装包及 `latest.json`。
+- Web 工作台：重构工作台与三维 ASCII 字标，修复已启动消息残留在队列的问题。
+
 ## 3.3.0（2026-11-07）
 
 - 修复 3.2.8 引入的阻断性回归：两个检索工具把 `runtime: ToolRuntime | None` 当成普通入参，pydantic 无法为其生成 JSON schema，`glob_search` / `grep_search` 在装配阶段即 `run.failed`，3.2.8 产品完全不可用（实测 12 个 trial 全部在 2 秒内失败）。改为 `Annotated[ToolRuntime | None, InjectedToolArg]`，由框架注入且不进 schema，模型可见参数恢复为 `pattern`、`path` 等原始类型；新增 `tests/tools/test_search_tool_schema.py`（7 例）锁住 schema 可生成、注入参数不外露、工具仍可用，变异检验撤掉 `InjectedToolArg` 后 4 个用例变红。
