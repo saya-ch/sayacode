@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -94,6 +95,23 @@ def check_installed_version() -> None:
         )
 
 
+def check_desktop_version() -> None:
+    """桌面外壳的版本必须与 pyproject 一致，否则自动更新会比较错版本。"""
+    conf_path = ROOT / "src-tauri" / "tauri.conf.json"
+    cargo_path = ROOT / "src-tauri" / "Cargo.toml"
+    if not conf_path.exists():
+        return
+    expected = str(
+        tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    )
+    conf = json.loads(conf_path.read_text(encoding="utf-8"))
+    cargo = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
+    found = {"tauri.conf.json": conf["version"], "Cargo.toml": cargo["package"]["version"]}
+    for name, value in found.items():
+        if value != expected:
+            raise SystemExit(f"src-tauri/{name} version {value} differs from project {expected}")
+
+
 def run(*args: str, timeout: int = 600) -> None:
     """用当前解释器跑一条发布检查命令。
     参数是命令分片和超时秒数，成功无返回，失败抛错中断门禁。
@@ -115,6 +133,7 @@ def main() -> int:
     check_layout()
     check_dependency_pins()
     check_installed_version()
+    check_desktop_version()
     run("scripts/check_web_source.py", timeout=30)
     # 下面按编译测试风格类型和命令行可用的顺序依次执行
     run("-m", "compileall", "-q", "src", "tests", "scripts")

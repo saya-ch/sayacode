@@ -1,0 +1,103 @@
+name: Desktop Release
+
+# 打 desktop-v* 标签（或手动触发）时，构建三平台桌面安装包并发布到 GitHub Release，
+# 同时生成 Tauri updater 使用的 latest.json 与签名文件。
+on:
+  push:
+    tags: ["desktop-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ""
+          - os: macos-latest # Apple Silicon
+            args: "--target aarch64-apple-darwin"
+          - os: macos-13 # Intel
+            args: "--target x86_64-apple-darwin"
+          - os: ubuntu-22.04
+            args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 构建 Web 界面
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 打包 Python 后端
+        shell: bash
+        run: |
+          python -m pip install uv==0.12.5
+          uv sync --locked
+          uv run --no-sync --with pyinstaller pyinstaller packaging/entry.py \
+            --name sayacode --onedir --noconfirm \
+            --distpath packaging/build/dist --workpath packaging/build/work \
+            --specpath packaging/build --paths src \
+            --collect-data sayacode --collect-submodules sayacode --copy-metadata sayacode
+          mkdir -p src-tauri/resources
+          cp -R packaging/build/dist/sayacode src-tauri/resources/backend
+
+      - name: 后端冒烟测试
+        shell: bash
+        run: |
+          EXE=src-tauri/resources/backend/sayacode
+          [ -f "$EXE.exe" ] && EXE="$EXE.exe"
+          "$EXE" --version
+
+      - name: 安装 Linux 依赖
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ contains(matrix.os, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 更新包签名密钥：`tauri signer generate` 生成，私钥放入仓库 Secrets。
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # 以下为可选的系统级签名；未配置时安装包仍可生成，但系统会提示未知发布者。
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          projectPath: src-tauri
+          tagName: desktop-v__VERSION__
+          releaseName: "SAYACODE Desktop v__VERSION__"
+          releaseBody: "桌面版安装包。更新说明见 CHANGELOG.md。"
+          releaseDraft: true
+          prerelease: false
+          uploadUpdaterJson: true
+          args: ${{ matrix.args }}
+

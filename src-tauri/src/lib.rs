@@ -1,0 +1,241 @@
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_updater::UpdaterExt;
+
+const URL_MARKER: &str = "SAYACODE WebUI: ";
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[cfg(windows)]
+mod win_job {
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    #[repr(C)]
+    struct BasicLimitInfo {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        _raw: [u64; 6],
+    }
+
+    #[repr(C)]
+    struct ExtendedLimitInfo {
+        basic: BasicLimitInfo,
+        io: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    extern "system" {
+        fn CreateJobObjectW(attrs: *const std::ffi::c_void, name: *const u16) -> isize;
+        fn SetInformationJobObject(
+            job: isize,
+            class: i32,
+            info: *const ExtendedLimitInfo,
+            len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+
+    pub struct Job(isize);
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    /// Ensure the child process is terminated by Windows if the desktop shell exits or crashes.
+    pub fn bind_kill_on_close(child: &Child) -> Option<Job> {
+        const JOB_OBJECT_EXTENDED_LIMIT_INFO: i32 = 9;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job == 0 {
+                return None;
+            }
+            let mut info: ExtendedLimitInfo = zeroed();
+            info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFO,
+                &info,
+                size_of::<ExtendedLimitInfo>() as u32,
+            ) == 0
+                || AssignProcessToJobObject(job, child.as_raw_handle() as isize) == 0
+            {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Job(job))
+        }
+    }
+}
+
+/// Holds the backend child process so it can be stopped on exit or before an update.
+#[derive(Default)]
+struct Backend(Mutex<Option<BackendHandle>>);
+
+struct BackendHandle {
+    child: Child,
+    #[cfg(windows)]
+    _job: Option<win_job::Job>,
+}
+
+impl Backend {
+    fn stop(&self) {
+        if let Some(mut handle) = self.0.lock().unwrap().take() {
+            let _ = handle.child.kill();
+            let _ = handle.child.wait();
+        }
+    }
+}
+
+fn backend_exe(app: &AppHandle) -> Result<PathBuf, String> {
+    let name = if cfg!(windows) { "sayacode.exe" } else { "sayacode" };
+    let dir = if let Ok(dev) = std::env::var("SAYACODE_BACKEND_DIR") {
+        PathBuf::from(dev)
+    } else {
+        app.path().resource_dir().map_err(|e| e.to_string())?.join("backend")
+    };
+    let exe = dir.join(name);
+    if exe.exists() {
+        Ok(exe)
+    } else {
+        Err(format!("找不到后端程序：{}", exe.display()))
+    }
+}
+
+/// Spawn the Python backend and wait until it prints its WebUI URL.
+fn start_backend(app: &AppHandle) -> Result<Url, String> {
+    let exe = backend_exe(app)?;
+    let mut cmd = Command::new(&exe);
+    cmd.args(["--no-open", "--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("启动后端失败：{e}"))?;
+    let stdout = child.stdout.take().ok_or("无法读取后端输出")?;
+    #[cfg(windows)]
+    let job = win_job::bind_kill_on_close(&child);
+    app.state::<Backend>().0.lock().unwrap().replace(BackendHandle {
+        child,
+        #[cfg(windows)]
+        _job: job,
+    });
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut sent = false;
+        // Keep draining stdout for the lifetime of the process so the pipe never fills up.
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if !sent {
+                if let Some(url) = line.split(URL_MARKER).nth(1) {
+                    let _ = tx.send(url.trim().to_string());
+                    sent = true;
+                }
+            }
+        }
+    });
+    let raw = rx
+        .recv_timeout(STARTUP_TIMEOUT)
+        .map_err(|_| "后端启动超时，未收到 WebUI 地址".to_string())?;
+    Url::parse(&raw).map_err(|e| format!("后端返回的地址无效：{e}"))
+}
+
+fn show_error(app: &AppHandle, msg: &str) {
+    app.dialog().message(msg).title("SAYACODE").blocking_show();
+}
+
+/// Ask the user before installing an update; never restart silently, long tasks may be running.
+async fn check_for_update(app: AppHandle) {
+    let Ok(updater) = app.updater() else { return };
+    let Ok(Some(update)) = updater.check().await else { return };
+    let ask = app
+        .dialog()
+        .message(format!(
+            "发现新版本 {}。更新会重启应用并中断正在运行的任务。是否现在更新？",
+            update.version
+        ))
+        .title("SAYACODE 更新")
+        .buttons(MessageDialogButtons::OkCancelCustom("立即更新".into(), "稍后".into()))
+        .blocking_show();
+    if !ask {
+        return;
+    }
+    // The running backend would lock its own files on Windows.
+    app.state::<Backend>().stop();
+    match update.download_and_install(|_, _| {}, || {}).await {
+        Ok(()) => app.restart(),
+        Err(e) => show_error(&app, &format!("更新失败：{e}")),
+    }
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        .manage(Backend::default())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("SAYACODE")
+                .inner_size(1280.0, 820.0)
+                .min_inner_size(900.0, 600.0);
+            if let Ok(dir) = std::env::var("SAYACODE_WEBVIEW_DIR") {
+                let data_dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&data_dir)?;
+                builder = builder.data_directory(data_dir);
+            }
+            builder.build()?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || match start_backend(&handle) {
+                Ok(url) => {
+                    if let Some(win) = handle.get_webview_window("main") {
+                        let _ = win.navigate(url);
+                    }
+                    tauri::async_runtime::spawn(check_for_update(handle));
+                }
+                Err(msg) => {
+                    show_error(&handle, &msg);
+                    handle.exit(1);
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to build SAYACODE desktop");
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            app.state::<Backend>().stop();
+        }
+    });
+}
+

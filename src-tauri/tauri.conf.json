@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SAYACODE",
+  "version": "3.3.0",
+  "identifier": "io.github.saya-ch.sayacode",
+  "build": { "frontendDist": "./ui" },
+  "app": {
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": ["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"],
+    "resources": { "resources/backend/**/*": "backend/" }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_WITH_PUBLIC_KEY_FROM_tauri_signer_generate",
+      "endpoints": ["https://github.com/saya-ch/sayacode/releases/latest/download/latest.json"]
+    }
+  }
+}
+
+

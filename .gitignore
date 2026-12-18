@@ -60,3 +60,9 @@ pytest-of-*/
 #  ③ bench 侧多份文档引用它们（COMPLETION-GUARD-RESULT.md:17 等），路径必须可解析。
 # 若将来出现真正的内部-only 内容，请单独用更精确的规则忽略，不要整目录忽略。
 # docs/evaluation/
+
+# Desktop packaging build output
+packaging/build/
+src-tauri/target/
+src-tauri/resources/backend/
+src-tauri/gen/
