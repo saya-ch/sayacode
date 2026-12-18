@@ -30,8 +30,10 @@ function AppLayout({ state }: { state: WorkspaceState }) {
   const { t } = useI18n();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [docked, setDocked] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
-  const [productsOpen, setProductsOpen] = useState(false);
+  const [products, setProducts] = useState<"global" | "models" | "thread" | null>(null);
   const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
   const sidebarSlot = useRef<HTMLDivElement>(null);
   const inspectorSlot = useRef<HTMLDivElement>(null);
@@ -39,7 +41,7 @@ function AppLayout({ state }: { state: WorkspaceState }) {
     if (!sidebarOpen && !inspectorOpen) return;
     const target = sidebarOpen ? sidebarSlot.current : inspectorSlot.current;
     const focusFrame = requestAnimationFrame(() =>
-      target?.querySelector<HTMLElement>("button, input, [tabindex='0']")?.focus(),
+      target?.querySelector<HTMLElement>(sidebarOpen ? 'input[type="search"]' : "button")?.focus(),
     );
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -84,21 +86,47 @@ function AppLayout({ state }: { state: WorkspaceState }) {
     return () => window.removeEventListener("resize", sync);
   }, []);
   const closeSidebar = () => {
+    if (viewportWidth > 900) setCollapsed(true);
     setSidebarOpen(false);
     requestAnimationFrame(() =>
       document.querySelector<HTMLElement>('[data-control="open-sidebar"]')?.focus(),
     );
   };
   const closeInspector = () => {
+    if (viewportWidth > 1180) setDocked(false);
     setInspectorOpen(false);
     requestAnimationFrame(() =>
       document.querySelector<HTMLElement>('[data-control="open-inspector"]')?.focus(),
     );
   };
-  const showSidebar = viewportWidth > 900 || sidebarOpen;
-  const showInspector = viewportWidth > 1180 || inspectorOpen;
+  const openSidebar = () => {
+    setInspectorOpen(false);
+    if (viewportWidth > 900) setCollapsed(false);
+    else setSidebarOpen(true);
+  };
+  useEffect(() => {
+    function search(event: KeyboardEvent) {
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.key.toLowerCase() !== "k" ||
+        event.shiftKey ||
+        event.altKey ||
+        products ||
+        approvalOpen ||
+        document.querySelector('[data-state="open"][role="dialog"]')
+      )
+        return;
+      event.preventDefault();
+      openSidebar();
+      requestAnimationFrame(() => sidebarSlot.current?.querySelector("input")?.focus());
+    }
+    window.addEventListener("keydown", search);
+    return () => window.removeEventListener("keydown", search);
+  }, [viewportWidth, products, approvalOpen]);
+  const showSidebar = viewportWidth > 900 ? !collapsed : sidebarOpen;
+  const showInspector = viewportWidth > 1180 ? docked : inspectorOpen;
   return (
-    <div className={styles.shell}>
+    <div className={styles.shell} data-collapsed={collapsed} data-docked={docked}>
       {(sidebarOpen || inspectorOpen) && (
         <button
           className={styles.scrim}
@@ -113,21 +141,37 @@ function AppLayout({ state }: { state: WorkspaceState }) {
         aria-modal={sidebarOpen ? true : undefined}
         className={`${styles.sidebarSlot} ${sidebarOpen ? styles.sidebarOpen : ""}`}
       >
-        {showSidebar && <Sidebar state={state} onClose={closeSidebar} />}
+        {showSidebar && (
+          <Sidebar
+            state={state}
+            onClose={closeSidebar}
+            onSettings={() => {
+              if (viewportWidth <= 900) setSidebarOpen(false);
+              setProducts("global");
+            }}
+            onNavigate={() => {
+              if (viewportWidth <= 900) closeSidebar();
+            }}
+          />
+        )}
       </div>
       <div className={styles.mainSlot} inert={sidebarOpen || inspectorOpen}>
         <Conversation
           state={state}
+          sidebarVisible={showSidebar}
+          inspectorVisible={showInspector}
           onOpenSidebar={() => {
-            setInspectorOpen(false);
-            setSidebarOpen(true);
+            openSidebar();
+            if (viewportWidth > 900)
+              requestAnimationFrame(() => sidebarSlot.current?.querySelector("input")?.focus());
           }}
           onOpenInspector={() => {
+            if (viewportWidth > 1180) return setDocked((v) => !v);
             setSidebarOpen(false);
             setInspectorOpen(true);
           }}
           onOpenApproval={() => setApprovalOpen(true)}
-          onOpenProducts={() => setProductsOpen(true)}
+          onOpenProducts={(tab) => setProducts(tab ?? (state.threadId ? "thread" : "global"))}
         />
       </div>
       <div
@@ -166,12 +210,13 @@ function AppLayout({ state }: { state: WorkspaceState }) {
         onClose={() => setApprovalOpen(false)}
         onSubmit={state.approve}
       />
-      {productsOpen && (
+      {products && (
         <Suspense fallback={null}>
           <ProductDialog
             open
+            initialTab={products}
             onClose={() => {
-              setProductsOpen(false);
+              setProducts(null);
               void state.refresh().catch(() => {});
             }}
             state={state}

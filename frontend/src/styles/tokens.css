@@ -1,31 +1,34 @@
 :root {
   color-scheme: light;
-  font-family: "Segoe UI Variable", "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   font-size: 14px;
   line-height: 1.5;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 
-  --surface-canvas: #f6f6f5;
-  --surface-sidebar: #f7f7f6;
+  --surface-canvas: #f7f7f5;
+  --surface-sidebar: #f6f6f3;
   --surface-main: #ffffff;
-  --surface-panel: #fbfbfa;
-  --surface-elevated: #f1f1f0;
-  --surface-hover: #eaeae8;
-  --surface-selected: #e7e7e5;
-  --surface-scrim: #181818aa;
-  --border: #dededb;
-  --border-strong: #b9b9b5;
-  --text: #191919;
-  --text-muted: #4d4d4b;
-  --text-faint: #696966;
-  --accent: #191919;
-  --accent-strong: #101010;
+  --surface-panel: #fcfcfa;
+  --surface-elevated: #f4f4f1;
+  --surface-hover: #edede9;
+  --surface-selected: #e8e8e3;
+  --surface-scrim: #1b1b184d;
+  --border: #e6e6e1;
+  --border-strong: #d4d4ce;
+  --text: #222220;
+  --text-muted: #53534f;
+  --text-faint: #6c6c66;
+  --accent: #262624;
+  --accent-strong: #121211;
+  --brand-detail: #b54b24;
   --accent-ink: #ffffff;
-  --agent-saya: #191919;
+  --agent-saya: #262624;
   --agent-amber: #775b40;
-  --agent-blue: #4d657d;
+  --agent-blue: #386b64;
   --agent-violet: #6d5d7e;
   --agent-rose: #87596a;
   --danger: #a42626;
@@ -37,7 +40,7 @@
   --success: #266345;
   --success-surface: #eff8f2;
   --success-border: #b5d6c1;
-  --focus: #171717;
+  --focus: #696962;
   --mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --radius-sm: 7px;
   --radius-md: 11px;
@@ -67,6 +70,14 @@ select {
 }
 button {
   cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+svg.lucide {
+  stroke-width: 1.75;
+  flex-shrink: 0;
 }
 button:disabled {
   cursor: not-allowed;

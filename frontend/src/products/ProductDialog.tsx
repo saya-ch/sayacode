@@ -66,16 +66,17 @@ const scopeNotes: Partial<Record<ProductTab, string>> = {
 };
 
 interface ProductDialogProps {
+  initialTab?: ProductTab;
   open: boolean;
   onClose: () => void;
   state: WorkspaceState;
   onChanged?: () => Promise<void>;
 }
 
-export function ProductDialog({ open, onClose, onChanged, state }: ProductDialogProps) {
+export function ProductDialog({ open, onClose, onChanged, state, initialTab }: ProductDialogProps) {
   const { t } = useI18n();
   const { workspaceId, threadId } = state;
-  const [tab, setTab] = useState<ProductTab>(threadId ? "thread" : "global");
+  const [tab, setTab] = useState<ProductTab>(initialTab ?? (threadId ? "thread" : "global"));
   const panelRef = useRef<HTMLDivElement>(null);
   const workspace = state.workspaces.find((item) => item.id === workspaceId);
   const selectedTask = state.tasks.find((item) => item.thread_id === threadId);

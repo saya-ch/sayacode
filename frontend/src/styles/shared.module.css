@@ -34,7 +34,27 @@
   font-weight: 650;
 }
 .button:hover {
-  background: #393939;
+  background: var(--accent-strong);
+}
+.glyph {
+  display: inline-block;
+  color: var(--text-muted);
+  font: 600 13px/1 var(--mono);
+  letter-spacing: -0.07em;
+}
+@media (prefers-reduced-motion: no-preference) {
+  button:enabled:is(:hover, :focus-visible) > .glyph {
+    color: var(--brand-detail);
+    animation: typeIn 360ms steps(3) both;
+  }
+  @keyframes typeIn {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0);
+    }
+  }
 }
 .secondaryButton {
   background: var(--surface-elevated);

@@ -22,9 +22,7 @@
 .header strong {
   font-size: 15px;
 }
-.mobileClose {
-  display: none !important;
-}
+
 .tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -357,9 +355,4 @@
   color: var(--text-faint);
   border-top: 1px solid var(--border);
   font: 12px var(--mono);
-}
-@media (max-width: 1180px) {
-  .mobileClose {
-    display: inline-flex !important;
-  }
 }

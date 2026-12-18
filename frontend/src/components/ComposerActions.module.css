@@ -5,7 +5,7 @@
 .controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
 }
 .addWrap {
@@ -13,22 +13,38 @@
   flex: none;
 }
 .addButton,
-.settings {
-  width: 34px;
-  height: 34px;
+.connect {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-height: 34px;
+  gap: 7px;
+  border: 0;
+  border-radius: 8px;
   color: var(--text-muted);
-  background: var(--surface-elevated);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: transparent;
+}
+.addButton {
+  width: 34px;
+}
+.addButton svg {
+  width: 20px;
+  height: 20px;
 }
 .addButton:hover,
-.settings:hover {
+.connect:hover,
+.selectFrame select:hover {
+  background: var(--surface-elevated);
   color: var(--text);
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
+}
+.connect {
+  margin-left: auto;
+  font-size: 13px;
+  padding: 0 8px;
+  color: var(--text);
+}
+.connect svg:last-child {
+  color: var(--text-faint);
 }
 .fileInput {
   display: none;
@@ -104,42 +120,49 @@
   color: var(--text-muted);
   font-size: 12px;
 }
+
 .selectWrap {
-  min-width: 105px;
-  max-width: 190px;
-  flex: 1;
+  min-width: 0;
+  max-width: min(36%, 225px);
+}
+.selectWrap:last-child {
+  margin-left: auto;
 }
 .selectFrame {
-  position: relative;
   display: flex;
+  position: relative;
   align-items: center;
-  min-width: 0;
+  color: var(--text-muted);
 }
 .selectFrame select {
-  width: 100%;
-  min-height: 34px;
-  padding: 5px 22px 5px 8px;
-  overflow: hidden;
-  color: var(--text);
-  background: var(--surface-elevated);
-  border: 1px solid var(--border);
-  border-radius: 7px;
   appearance: none;
+  min-height: 34px;
+  min-width: 0;
+  max-width: 100%;
+  field-sizing: content;
+  overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
+  padding: 0 24px 0 29px;
+  color: var(--text-muted);
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
 }
-.selectFrame select:hover {
-  border-color: var(--border-strong);
+.selectFrame select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 .selectFrame svg {
   position: absolute;
-  right: 7px;
   pointer-events: none;
-  color: var(--text-faint);
 }
-.settings {
-  flex: none;
+.selectFrame svg:first-child {
+  left: 8px;
+}
+.selectFrame svg:last-child {
+  right: 7px;
 }
 .attachments,
 .skills {
@@ -206,10 +229,32 @@
 }
 @media (max-width: 650px) {
   .controls {
-    flex-wrap: wrap;
+    gap: 2px;
   }
   .selectWrap {
-    max-width: none;
-    min-width: 115px;
+    max-width: 41%;
+  }
+  .selectFrame select,
+  .connect {
+    font-size: 12px;
+    min-height: 40px;
+  }
+  .addButton {
+    height: 40px;
+  }
+  .connect {
+    padding-inline: 5px;
+    gap: 4px;
+  }
+  .selectFrame svg:first-child {
+    display: none;
+  }
+  .selectFrame select {
+    padding-left: 6px;
+  }
+}
+@media (max-width: 360px) {
+  .connect svg:first-child {
+    display: none;
   }
 }

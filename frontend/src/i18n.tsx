@@ -2,6 +2,22 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 
 // 中文原文即稳定键；新增界面文案时在此补上英文，避免组件内散落语言分支。
 const english: Record<string, string> = {
+  在此工作区开始新任务: "Start a task in this workspace",
+  "描述任务，或添加文件作为上下文…": "Describe a task or attach files for context…",
+  连接模型: "Connect model",
+  正在重连: "Reconnecting",
+  本机已连接: "Local runtime",
+  项目会话: "Project sessions",
+  "播放 SAYACODE 字符动画": "Play the SAYACODE ASCII animation",
+  "今天想做点什么？": "What would you like to work on?",
+  了解项目: "Explore project",
+  排查问题: "Debug",
+  审查改动: "Review changes",
+  "梳理当前项目的目录结构、核心模块和运行入口。":
+    "Explain the structure, core modules and entry points of this project.",
+  "请帮我定位并修复以下问题：": "Help me diagnose and fix this issue: ",
+  "审查当前工作区的代码改动，指出潜在问题和缺失的测试。":
+    "Review workspace changes for bugs and missing tests.",
   新会话默认: "New session default",
   设为默认模型: "Set as default model",
   仅已完成轮次可回退: "Only completed turns can be rewound",

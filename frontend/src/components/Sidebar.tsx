@@ -1,13 +1,15 @@
+import { Mark } from "./Mark";
 import { Fragment, useEffect, useState } from "react";
 import {
-  ChevronDown,
-  CirclePlus,
+  Check,
+  Plus,
+  SquarePen,
+  Settings,
+  MessageSquare,
   FolderClosed,
   PanelLeftClose,
   Pencil,
   Search,
-  SquarePen,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import type { WorkspaceState } from "../state/useWorkspace";
@@ -22,6 +24,8 @@ import { useI18n } from "../i18n";
 interface SidebarProps {
   state: WorkspaceState;
   onClose: () => void;
+  onNavigate: () => void;
+  onSettings: () => void;
 }
 
 function RenameForm({
@@ -75,7 +79,7 @@ function RenameForm({
   );
 }
 
-export function Sidebar({ state, onClose }: SidebarProps) {
+export function Sidebar({ state, onClose, onNavigate, onSettings }: SidebarProps) {
   const { t, language } = useI18n();
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState(false);
@@ -103,13 +107,7 @@ export function Sidebar({ state, onClose }: SidebarProps) {
   return (
     <aside className={styles.sidebar} aria-label={t("工作区与会话")}>
       <div className={styles.brandRow}>
-        <div className={styles.mark} aria-hidden="true">
-          <Terminal size={17} strokeWidth={2.5} />
-        </div>
-        <div className={styles.brandText}>
-          <strong>SAYACODE</strong>
-          <span>LOCAL AGENT WORKSPACE</span>
-        </div>
+        <Mark compact />
         <button
           className={`${shared.iconButton} ${styles.mobileClose}`}
           onClick={onClose}
@@ -119,14 +117,34 @@ export function Sidebar({ state, onClose }: SidebarProps) {
         </button>
       </div>
 
+      <button
+        className={styles.newChat}
+        onClick={() => {
+          void state
+            .newSession()
+            .then(onNavigate)
+            .catch(() => {});
+        }}
+        disabled={!state.workspaceId || state.busy}
+        aria-label={t("新建会话")}
+        title={t("新建会话")}
+      >
+        <SquarePen size={17} aria-hidden="true" />
+        {t("新建会话")}
+      </button>
       <div className={styles.searchWrap}>
-        <Search size={15} aria-hidden="true" />
+        <Search size={17} aria-hidden="true" />
         <input
           aria-label={t("搜索工作区和当前会话")}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder={t("搜索工作区与会话")}
+          type="search"
+          aria-keyshortcuts="Control+k Meta+k"
+          placeholder={t("搜索")}
         />
+        {!search && (
+          <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
+        )}
       </div>
 
       <div className={styles.sectionHead}>
@@ -137,7 +155,7 @@ export function Sidebar({ state, onClose }: SidebarProps) {
           aria-label={t("添加工作区")}
           title={t("添加工作区")}
         >
-          <CirclePlus size={17} />
+          <Plus size={16} />
         </button>
       </div>
       {adding && (
@@ -213,11 +231,8 @@ export function Sidebar({ state, onClose }: SidebarProps) {
                 title={workspace.path}
               >
                 <FolderClosed size={16} aria-hidden="true" />
-                <span className={styles.workspaceName}>
-                  {workspace.name}
-                  <small>{workspace.path}</small>
-                </span>
-                {workspace.id === state.workspaceId && <ChevronDown size={14} aria-hidden="true" />}
+                <span className={styles.workspaceName}>{workspace.name}</span>
+                {workspace.id === state.workspaceId && <Check size={15} aria-hidden="true" />}
               </button>
               <button
                 className={`${shared.iconButton} ${styles.renameButton}`}
@@ -255,20 +270,7 @@ export function Sidebar({ state, onClose }: SidebarProps) {
       </div>
 
       <div className={styles.sectionHead}>
-        <span>
-          {t("当前工作区会话")} <em>{state.sessions.length}</em>
-        </span>
-        <button
-          className={shared.iconButton}
-          onClick={() => {
-            void state.newSession().catch(() => {});
-          }}
-          disabled={!state.workspaceId || state.busy}
-          aria-label={t("新建会话")}
-          title={t("新建会话")}
-        >
-          <SquarePen size={17} />
-        </button>
+        <span>{t("项目会话")}</span>
       </div>
       <nav className={styles.sessionList} aria-label={t("当前工作区会话")}>
         {filteredSessions.map((session) => (
@@ -276,23 +278,29 @@ export function Sidebar({ state, onClose }: SidebarProps) {
             <div className={styles.listRow}>
               <button
                 className={`${styles.sessionItem} ${session.id === state.sessionId ? styles.selectedSession : ""}`}
-                onClick={() => state.selectSession(session.id)}
+                onClick={() => {
+                  state.selectSession(session.id);
+                  onNavigate();
+                }}
                 aria-current={session.id === state.sessionId ? "page" : undefined}
               >
-                <span
-                  className={shared.statusDot}
-                  data-status={session.status}
-                  aria-hidden="true"
-                />
-                <span className={styles.sessionBody}>
-                  <strong>{displaySessionTitle(session.title, t)}</strong>
-                  <small>
-                    {statusLabel(session.status, t)}
-                    {session.updated_at
-                      ? ` · ${relativeTime(session.updated_at, t, language)}`
-                      : ""}
-                  </small>
+                {session.status === "idle" ? (
+                  <MessageSquare size={15} aria-hidden="true" />
+                ) : (
+                  <span
+                    className={shared.statusDot}
+                    data-status={session.status}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className={styles.sessionBody} title={displaySessionTitle(session.title, t)}>
+                  {displaySessionTitle(session.title, t)}
                 </span>
+                <small>
+                  {session.status === "idle" && session.updated_at
+                    ? relativeTime(session.updated_at, t, language)
+                    : statusLabel(session.status, t)}
+                </small>
               </button>
               <button
                 className={`${shared.iconButton} ${styles.renameButton}`}
@@ -338,13 +346,21 @@ export function Sidebar({ state, onClose }: SidebarProps) {
       </nav>
 
       <div className={styles.sidebarFooter}>
+        <button className={styles.settings} onClick={onSettings}>
+          <Settings size={17} />
+          {t("设置")}
+        </button>
         <span
-          className={shared.statusDot}
-          data-status={state.connection === "connected" ? "connected" : "paused"}
-          aria-hidden="true"
-        />
-        <span>{t(state.connection === "connected" ? "已连接本机运行时" : "正在重连事件流")}</span>
-        <span className={styles.localTag}>LOCAL</span>
+          className={styles.localTag}
+          title={t(state.connection === "connected" ? "已连接本机运行时" : "正在重连事件流")}
+        >
+          <span
+            className={shared.statusDot}
+            data-status={state.connection === "connected" ? "connected" : "paused"}
+            aria-hidden="true"
+          />
+          {t(state.connection === "connected" ? "本机已连接" : "正在重连")}
+        </span>
       </div>
       {pickerOpen && (
         <DirectoryPicker

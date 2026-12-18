@@ -1,0 +1,77 @@
+.hero,
+.compact {
+  position: relative;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
+}
+.hero {
+  width: min(96%, 510px);
+  isolation: isolate;
+}
+.compact {
+  width: 141px;
+  min-height: 44px;
+  display: grid;
+  align-items: center;
+}
+.hero canvas,
+.compact canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 79% 4% 4%;
+  background: radial-gradient(ellipse, #29251d1c, transparent 68%);
+  pointer-events: none;
+  z-index: -1;
+}
+.signature,
+.compact canvas {
+  grid-area: 1/1;
+  transition: opacity 140ms ease;
+}
+.signature {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 16px;
+  letter-spacing: 0.01em;
+  font-weight: 730;
+  color: var(--text);
+}
+.compact canvas {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .compact:is(:hover, :focus-visible, :active) canvas {
+    opacity: 1;
+  }
+  .compact:is(:hover, :focus-visible, :active) .signature {
+    opacity: 0;
+  }
+}
+@media (max-height: 560px) {
+  .hero {
+    max-width: 320px;
+  }
+}
+@media (forced-colors: active) {
+  .hero canvas,
+  .compact canvas {
+    display: none;
+  }
+  .compact .signature {
+    opacity: 1 !important;
+  }
+  .hero::after {
+    content: "SAYACODE";
+    font: bold 1.4rem var(--mono);
+  }
+}

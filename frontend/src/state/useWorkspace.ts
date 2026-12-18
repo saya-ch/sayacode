@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { advanceCursor, connectEvents, type EventCursor } from "../api/events";
 import { reconcileActivity } from "./activity";
-import { appendUserMessage } from "./messages";
+import { appendUserMessage, projectInbox } from "./messages";
 import { submitQueuedInput } from "./queuedInput";
 import { RequestOrder } from "./requestOrder";
 import {
@@ -1103,7 +1103,7 @@ export function useWorkspace(status: StatusResponse): WorkspaceState {
     workspaces,
     sessions,
     tasks,
-    snapshot,
+    snapshot: projectInbox(snapshot, liveEvents),
     parentSnapshot,
     workspaceId,
     sessionId,

@@ -7,7 +7,9 @@ import {
   LibraryBig,
   Minimize2,
   Plus,
-  Settings2,
+  ShieldCheck,
+  Box,
+  ArrowUpRight,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
@@ -327,34 +329,7 @@ export function ComposerActions({
         </div>
         <div className={styles.selectWrap}>
           <div className={styles.selectFrame}>
-            <select
-              id={modelId}
-              value={effectiveModel ?? ""}
-              aria-label={t("当前线程模型")}
-              disabled={!snapshot || state.busy || actionBusy || (catalog.loading && !catalog.data)}
-              onFocus={() => void catalog.refresh()}
-              onChange={(event) => {
-                void state.setThreadModel(event.target.value).catch(() => {});
-              }}
-            >
-              {!effectiveModel && <option value="">{t("模型未配置")}</option>}
-              {effectiveModel && !profileExists && (
-                <option value={effectiveModel}>
-                  {effectiveModel}
-                  {catalog.data ? ` · ${t("配置已移除")}` : ""}
-                </option>
-              )}
-              {catalog.data?.profiles.map((item) => (
-                <option key={item.name} value={item.name}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={12} aria-hidden="true" />
-          </div>
-        </div>
-        <div className={styles.selectWrap}>
-          <div className={styles.selectFrame}>
+            <ShieldCheck size={15} aria-hidden="true" />
             <select
               id={trustId}
               value={snapshot?.trust_level ?? ""}
@@ -385,18 +360,53 @@ export function ComposerActions({
             <ChevronDown size={12} aria-hidden="true" />
           </div>
         </div>
-        <button
-          type="button"
-          className={styles.settings}
-          aria-label={t("打开设置")}
-          title={t("打开设置")}
-          onClick={() => {
-            setOpen(false);
-            onOpenSettings();
-          }}
-        >
-          <Settings2 size={16} aria-hidden="true" />
-        </button>
+        {!effectiveModel && !state.settings?.active_profile && !catalog.data?.profiles.length ? (
+          <button
+            type="button"
+            className={styles.connect}
+            title={t("打开模型设置")}
+            onClick={() => {
+              setOpen(false);
+              onOpenSettings();
+            }}
+          >
+            <Box size={15} aria-hidden="true" />
+            {t("连接模型")}
+            <ArrowUpRight size={13} aria-hidden="true" />
+          </button>
+        ) : (
+          <div className={styles.selectWrap}>
+            <div className={styles.selectFrame}>
+              <Box size={15} aria-hidden="true" />
+              <select
+                id={modelId}
+                value={effectiveModel ?? ""}
+                aria-label={t("当前线程模型")}
+                disabled={
+                  !snapshot || state.busy || actionBusy || (catalog.loading && !catalog.data)
+                }
+                onFocus={() => void catalog.refresh()}
+                onChange={(event) => {
+                  void state.setThreadModel(event.target.value).catch(() => {});
+                }}
+              >
+                {!effectiveModel && <option value="">{t("请选择模型")}</option>}
+                {effectiveModel && !profileExists && (
+                  <option value={effectiveModel}>
+                    {effectiveModel}
+                    {catalog.data ? ` · ${t("配置已移除")}` : ""}
+                  </option>
+                )}
+                {catalog.data?.profiles.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={12} aria-hidden="true" />
+            </div>
+          </div>
+        )}
       </div>
       <ThreadContextStatus feedback={state.contextFeedback} className={styles.feedback} />
       {(catalog.error || (!open && error)) && (

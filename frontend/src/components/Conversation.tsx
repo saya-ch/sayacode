@@ -1,7 +1,12 @@
+import { Mark } from "./Mark";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowUp,
+  FolderClosed,
+  Activity,
+  MessageSquare,
+  Settings2,
   ArrowDown,
   ChevronDown,
   ChevronRight,
@@ -10,13 +15,11 @@ import {
   CirclePause,
   Clock3,
   ListTodo,
-  Menu,
+  PanelLeft,
   PanelRight,
   Play,
-  Radio,
   ShieldAlert,
   Square,
-  Waypoints,
 } from "lucide-react";
 import type { AgentMessage, Attachment, Todo } from "../api/types";
 import type { WorkspaceState } from "../state/useWorkspace";
@@ -52,10 +55,12 @@ export async function validateTextAttachment(file: File): Promise<"ok" | "too_la
 
 interface ConversationProps {
   state: WorkspaceState;
+  sidebarVisible?: boolean;
+  inspectorVisible?: boolean;
   onOpenSidebar: () => void;
   onOpenInspector: () => void;
   onOpenApproval: () => void;
-  onOpenProducts: () => void;
+  onOpenProducts: (tab?: "models" | "thread" | "global") => void;
 }
 
 function useNow(active: boolean): number {
@@ -182,6 +187,8 @@ function TodoDock({ todos, label = "计划" }: { todos: Todo[]; label?: string }
 
 export function Conversation({
   state,
+  sidebarVisible,
+  inspectorVisible,
   onOpenSidebar,
   onOpenInspector,
   onOpenApproval,
@@ -397,21 +404,32 @@ export function Conversation({
     }));
   };
 
+  const activityCount =
+    (state.snapshot?.activity?.length ?? 0) +
+    state.liveEvents.filter((item) => item.type !== "assistant.delta").length;
+  const activeChildren = descendants.filter((task) => task.status === "running").length;
+  const landing =
+    view === "chat" &&
+    !rowCount &&
+    !selectedTask &&
+    currentStatus === "idle" &&
+    (!threadId || !!state.snapshot);
   return (
-    <main className={styles.main} aria-label={t("Agent 对话")}>
+    <main className={styles.main} data-landing={landing} aria-label={t("Agent 对话")}>
       <header className={styles.header}>
-        <button
-          className={`${shared.iconButton} ${styles.mobileButton} ${styles.sidebarButton}`}
-          data-control="open-sidebar"
-          onClick={onOpenSidebar}
-          aria-label={t("打开工作区列表")}
-        >
-          <Menu size={19} />
-        </button>
+        {!sidebarVisible && (
+          <button
+            className={shared.iconButton}
+            data-control="open-sidebar"
+            onClick={onOpenSidebar}
+            aria-label={t("打开工作区列表")}
+          >
+            <PanelLeft size={19} />
+          </button>
+        )}
         <div className={styles.headerTitle}>
           <div className={styles.breadcrumb}>
-            <span>{t("工作区")}</span>
-            <ChevronRight size={13} />
+            <FolderClosed size={15} aria-hidden="true" />
             <span>
               {state.workspaces.find((item) => item.id === state.workspaceId)?.name ?? t("未选择")}
             </span>
@@ -423,61 +441,68 @@ export function Conversation({
             )}
           </div>
           <h1>
-            <span className={styles.agentStripe} style={{ background: color }} />
-            {selectedTask ? name : displaySessionTitle(state.snapshot?.title, t)}
+            <ChevronRight size={14} />
+            <span>
+              {selectedTask
+                ? roleLabel(selectedTask.role, t) + " · " + name
+                : displaySessionTitle(state.snapshot?.title, t)}
+            </span>
           </h1>
         </div>
-        <div className={styles.headerActions}>
-          <span className={styles.modelChip}>
-            {state.snapshot?.effective_model || t("模型未配置")}
-          </span>
-          <span className={styles.runBadge} data-status={currentStatus}>
-            <span className={shared.statusDot} data-status={currentStatus} />
-            {statusLabel(currentStatus, t)}
-            {runActive && state.snapshot?.active_run?.started_at && (
-              <b>
-                <RunElapsed startedAt={state.snapshot.active_run.started_at} />
-              </b>
-            )}
-          </span>
+        <div className={styles.viewTabs} role="tablist" aria-label={t("对话视图")}>
           <button
-            className={`${shared.iconButton} ${styles.mobileButton} ${styles.inspectorButton}`}
+            role="tab"
+            aria-selected={view === "chat"}
+            className={view === "chat" ? styles.selectedTab : ""}
+            onClick={() => setView("chat")}
+          >
+            <MessageSquare aria-hidden="true" size={15} />
+            {t("对话")}
+          </button>
+          <button
+            role="tab"
+            aria-selected={view === "trajectory"}
+            className={view === "trajectory" ? styles.selectedTab : ""}
+            onClick={() => setView("trajectory")}
+          >
+            <Activity aria-hidden="true" size={15} />
+            {t("运行轨迹")}
+            {activityCount > 0 && <span>{activityCount}</span>}
+          </button>
+        </div>
+
+        <div className={styles.headerActions}>
+          {currentStatus !== "idle" && (
+            <span className={styles.runBadge} data-status={currentStatus}>
+              <span className={shared.statusDot} data-status={currentStatus} />
+              {statusLabel(currentStatus, t)}
+              {runActive && state.snapshot?.active_run?.started_at && (
+                <b>
+                  <RunElapsed startedAt={state.snapshot.active_run.started_at} />
+                </b>
+              )}
+            </span>
+          )}
+          <button
+            className={shared.iconButton}
+            aria-label={t("打开设置")}
+            title={t("当前会话设置")}
+            onClick={() => onOpenProducts()}
+          >
+            <Settings2 size={17} />
+          </button>
+          <button
+            className={`${shared.iconButton} ${styles.inspectorButton}`}
             data-control="open-inspector"
             onClick={onOpenInspector}
+            aria-expanded={!!inspectorVisible}
+            title={t("任务检查器")}
             aria-label={t("打开 Agent 检查器")}
           >
             <PanelRight size={19} />
           </button>
         </div>
       </header>
-
-      <div className={styles.viewTabs} role="tablist" aria-label={t("对话视图")}>
-        <button
-          role="tab"
-          aria-selected={view === "chat"}
-          className={view === "chat" ? styles.selectedTab : ""}
-          onClick={() => setView("chat")}
-        >
-          {t("对话")}
-        </button>
-        <button
-          role="tab"
-          aria-selected={view === "trajectory"}
-          className={view === "trajectory" ? styles.selectedTab : ""}
-          onClick={() => setView("trajectory")}
-        >
-          {t("运行轨迹")}
-          <span>
-            {(state.snapshot?.activity?.length ?? 0) +
-              state.liveEvents.filter((item) => item.type !== "assistant.delta").length}
-          </span>
-        </button>
-        {selectedTask && (
-          <span className={styles.childContext} style={{ color }}>
-            {roleLabel(selectedTask.role, t)} Agent · {selectedTask.title}
-          </span>
-        )}
-      </div>
 
       <div className={styles.contentArea}>
         {view === "chat" ? (
@@ -496,32 +521,8 @@ export function Conversation({
               }}
             >
               <div className={styles.chatContent}>
-                {!state.threadId ? (
-                  <div className={styles.welcome}>
-                    <div className={styles.welcomeGlyph}>S</div>
-                    <span className={shared.eyebrow}>SAYACODE</span>
-                    <h2>{t("开始一个工作会话")}</h2>
-                    <p>{t("选择左侧工作区并新建会话，运行过程会在这里持续更新。")}</p>
-                  </div>
-                ) : !state.snapshot ? (
-                  <div className={shared.empty}>
-                    <span>{t("正在读取会话…")}</span>
-                  </div>
-                ) : timelineRows.length === 0 && !state.liveText ? (
-                  <div className={styles.welcome}>
-                    <div className={styles.welcomeGlyph}>S</div>
-                    <span className={shared.eyebrow}>SAYACODE</span>
-                    <h2>{t("从一个具体任务开始")}</h2>
-                    <p>{t("工具与子 Agent 的活动会显示在对话中；展开运行轨迹可查看完整细节。")}</p>
-                    <div className={styles.welcomeMeta}>
-                      <span>
-                        <Waypoints size={14} /> {t("多 Agent 协作")}
-                      </span>
-                      <span>
-                        <Radio size={14} /> {t("实时事件")}
-                      </span>
-                    </div>
-                  </div>
+                {landing ? null : !state.snapshot ? (
+                  <div className={shared.empty}>{t("正在读取会话…")}</div>
                 ) : (
                   <div
                     className={styles.virtualCanvas}
@@ -557,7 +558,9 @@ export function Conversation({
                               <div className={styles.messageBody}>
                                 <div className={styles.messageHeader}>
                                   <strong>{name}</strong>
-                                  <span className={styles.streamingTag}>{t("正在回复")}</span>
+                                  {runActive && (
+                                    <span className={styles.streamingTag}>{t("正在回复")}</span>
+                                  )}
                                 </div>
                                 <div className={styles.streamingText}>{state.liveText}</div>
                               </div>
@@ -600,14 +603,23 @@ export function Conversation({
       </div>
 
       <div className={styles.bottom}>
+        {landing && (
+          <div className={styles.intro}>
+            <Mark />
+            {!threadId && (
+              <button
+                className={shared.button}
+                disabled={state.busy}
+                onClick={() =>
+                  state.workspaceId ? void state.newSession().catch(() => {}) : onOpenSidebar()
+                }
+              >
+                {t(state.workspaceId ? "新建会话" : "打开工作区列表")}
+              </button>
+            )}
+          </div>
+        )}
         <div className={styles.bottomExtras}>
-          {!hasModel && (
-            <button className={styles.modelCallout} onClick={onOpenProducts}>
-              <span>{t("尚未配置模型，先添加一个连接。")}</span>
-              <strong>{t("打开模型设置")}</strong>
-              <ChevronRight size={15} />
-            </button>
-          )}
           {state.streamResynced && (
             <div className={styles.streamNotice} role="status">
               {t("实时片段已重同步，完整回答以检查点为准。")}
@@ -659,6 +671,7 @@ export function Conversation({
           </label>
           <textarea
             id="agent-composer"
+            title={t("描述任务，Enter 发送 · Shift+Enter 换行")}
             ref={composer}
             value={draft}
             onChange={(event) => updateDraft(event.target.value)}
@@ -679,7 +692,7 @@ export function Conversation({
                       ? "会话已停止；恢复后处理排队消息"
                       : running
                         ? "运行中发送会先进入队列"
-                        : "描述任务，Enter 发送 · Shift+Enter 换行",
+                        : "描述任务，或添加文件作为上下文…",
             )}
             disabled={!state.threadId || submitting}
             rows={2}
@@ -695,7 +708,7 @@ export function Conversation({
               attachments={attachments}
               onAddFiles={addFiles}
               onRemoveAttachment={removeAttachment}
-              onOpenSettings={onOpenProducts}
+              onOpenSettings={() => onOpenProducts("models")}
             />
             {composerAction === "stop" ? (
               <button
@@ -744,19 +757,48 @@ export function Conversation({
             )}
           </div>
         </div>
+        {landing && threadId && (
+          <div className={styles.starters}>
+            {(
+              [
+                ["</>", "了解项目", "梳理当前项目的目录结构、核心模块和运行入口。"],
+                ["[!]", "排查问题", "请帮我定位并修复以下问题："],
+                ["+/-", "审查改动", "审查当前工作区的代码改动，指出潜在问题和缺失的测试。"],
+              ] as const
+            ).map(([glyph, label, prompt]) => (
+              <button
+                key={label}
+                disabled={!!draft}
+                onClick={() => {
+                  updateDraft(t(prompt));
+                  composer.current?.focus();
+                }}
+              >
+                <span className={shared.glyph} aria-hidden="true">
+                  {glyph}
+                </span>
+                {t(label)}
+              </button>
+            ))}
+          </div>
+        )}
         <div className={styles.statusBar}>
-          <span role="status" aria-live="polite" aria-atomic="true">
-            <span
-              className={shared.statusDot}
-              data-status={state.connection === "connected" ? "connected" : "paused"}
-              aria-hidden="true"
-            />
-            {t(state.connection === "connected" ? "事件已连接" : "事件重连中")} ·{" "}
-            {t("{count} 个子 Agent 运行中", {
-              count: descendants.filter((task) => task.status === "running").length,
-            })}
+          {(!sidebarVisible || state.connection !== "connected") && (
+            <span role="status" aria-live="polite" aria-atomic="true">
+              <span
+                className={shared.statusDot}
+                data-status={state.connection === "connected" ? "connected" : "paused"}
+                aria-hidden="true"
+              />
+              {t(state.connection === "connected" ? "事件已连接" : "事件重连中")}
+            </span>
+          )}
+          {activeChildren > 0 && (
+            <span>{t("{count} 个子 Agent 运行中", { count: activeChildren })}</span>
+          )}
+          <span className={styles.protocol}>
+            {state.snapshot?.effective_protocol ?? t("未配置协议")}
           </span>
-          <span>{state.snapshot?.effective_protocol ?? t("未配置协议")}</span>
           {runActive && state.snapshot?.active_run?.started_at && (
             <span>
               <Clock3 size={12} /> {t("本轮运行")}{" "}

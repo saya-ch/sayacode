@@ -125,6 +125,47 @@ async function tick(ms: number) {
   });
 }
 
+it("Inbox 启动后立即将对应输入移入对话，慢快照和重复文本不复活该队列项", async () => {
+  const input = {
+    message_id: "first",
+    thread_id: "session",
+    text: "你好",
+    status: "pending" as const,
+    created_at: "2026-12-18T00:00:00Z",
+    attachments: [],
+  };
+  const waiting = { ...input, message_id: "second", status: "queued" as const };
+  const stale = { ...snapshot("新会话"), queued_messages: [input, waiting] };
+  vi.mocked(api.snapshot).mockResolvedValue(stale);
+  const current = await mount();
+  const stream = FakeEventSource.instances[0]!;
+  expect(current().snapshot?.queued_messages).toHaveLength(2);
+  await act(async () =>
+    stream.emit({ ...event(1, "run.started", { source: "inbox" }), run_id: "wake-first" }),
+  );
+  expect(current().snapshot?.queued_messages).toEqual([waiting]);
+  expect(current().snapshot?.messages).toMatchObject([
+    { id: "first", role: "human", text: "你好" },
+  ]);
+  await act(async () =>
+    stream.emit({ ...event(2, "assistant.delta", { delta: "收到" }), run_id: "wake-first" }),
+  );
+  expect(current().liveText).toBe("收到");
+  await act(async () => stream.emit({ ...event(3, "run.completed"), run_id: "wake-first" }));
+  expect(current().snapshot?.queued_messages).toEqual([waiting]);
+  expect(current().snapshot?.messages).toHaveLength(1);
+  vi.mocked(api.snapshot).mockResolvedValue({
+    ...stale,
+    messages: [
+      { id: "first", role: "human", text: "你好" },
+      { id: "answer", role: "ai", text: "收到" },
+    ],
+  });
+  await act(async () => current().refresh());
+  expect(current().snapshot?.messages).toHaveLength(2);
+  expect(current().snapshot?.queued_messages).toEqual([waiting]);
+});
+
 it("首次订阅在快照之后建立时，按 ready 水位重读并保留重读期间的新运行事件", async () => {
   const current = await mount();
   expect(current().snapshot?.title).toBe("原快照");

@@ -554,11 +554,7 @@ export function Inspector({ state, onClose, onOpenApproval }: InspectorProps) {
           <span className={shared.eyebrow}>RUN INSPECTOR</span>
           <strong>{t("任务检查器")}</strong>
         </div>
-        <button
-          className={`${shared.iconButton} ${styles.mobileClose}`}
-          onClick={onClose}
-          aria-label={t("关闭检查器")}
-        >
+        <button className={shared.iconButton} onClick={onClose} aria-label={t("关闭检查器")}>
           <PanelRightClose size={18} />
         </button>
       </div>

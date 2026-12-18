@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/saya-ch/sayacode/main/assets/image2.png" alt="SAYACODE 项目横幅" width="100%">
+  <img src="https://raw.githubusercontent.com/saya-ch/sayacode/main/assets/sayacode.gif" alt="SAYACODE 三维 ASCII 动画" width="100%">
 
   <h1>SAYACODE</h1>
   <p><strong>可规划、可协作、可恢复的本机编程 Agent。</strong></p>

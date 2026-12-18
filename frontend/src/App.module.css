@@ -1,6 +1,6 @@
 .shell {
   display: grid;
-  grid-template-columns: minmax(225px, 272px) minmax(0, 1fr) minmax(300px, 348px);
+  grid-template-columns: var(--nav-width, 258px) minmax(0, 1fr) var(--details-width, 0px);
   width: 100%;
   height: 100dvh;
   overflow: hidden;
@@ -45,7 +45,7 @@
 }
 @media (max-width: 1180px) {
   .shell {
-    grid-template-columns: minmax(220px, 265px) minmax(0, 1fr);
+    grid-template-columns: var(--nav-width, 242px) minmax(0, 1fr);
   }
   .inspectorSlot {
     position: fixed;
@@ -95,5 +95,18 @@
   .sidebarOpen {
     transform: translateX(0);
     visibility: visible;
+  }
+}
+
+.shell[data-collapsed="true"] {
+  --nav-width: 0px;
+}
+.shell[data-docked="true"] {
+  --details-width: clamp(328px, 25vw, 400px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebarSlot,
+  .inspectorSlot {
+    transition: none;
   }
 }
