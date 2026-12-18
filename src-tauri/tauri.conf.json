@@ -17,7 +17,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_PUBLIC_KEY_FROM_tauri_signer_generate",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ3RDcyQTc5MzQwQTg3MkUKUldRdWh3bzBlU3JYMSsxeGh1TU1pT1Y1Q2dvQisybVlUbFRkcWVWZmlHZy9id052Rk16QXgvcVMK",
       "endpoints": ["https://github.com/saya-ch/sayacode/releases/latest/download/latest.json"]
     }
   }
