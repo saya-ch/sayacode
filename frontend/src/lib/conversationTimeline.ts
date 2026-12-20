@@ -1,5 +1,6 @@
 import type { ActiveRun, AgentMessage } from "../api/types";
 import type { ActivityGroup, ActivityStatus, ActivityStep } from "../state/activity";
+import type { IntermediateReply } from "../state/liveText";
 
 export interface TimelineMessageRow {
   kind: "message";
@@ -30,6 +31,7 @@ interface TimelineInput {
   messages: AgentMessage[];
   groups: ActivityGroup[];
   activeRun?: ActiveRun | null;
+  intermediate?: IntermediateReply[];
 }
 
 function processKey(item: TimelineProcessItem): string {
@@ -94,15 +96,28 @@ export function projectConversationTimeline({
   messages,
   groups,
   activeRun,
+  intermediate = [],
 }: TimelineInput): ConversationTimelineRow[] {
   const rows: ConversationTimelineRow[] = [];
+  const pending = new Map<string, TimelineMessageRow>();
+  for (const { callId, text } of intermediate) {
+    if (!text.trim()) continue;
+    const id = "intermediate:" + callId;
+    pending.set(callId, {
+      kind: "message",
+      key: id,
+      message: { id, role: "ai", text, has_tool_calls: true },
+    });
+  }
   const toolItems = new Map<string, { row: TimelineProcessRow; item: TimelineProcessItem }>();
   let contiguous: TimelineProcessRow | null = null;
 
   for (const message of messages) {
     if (message.role === "system") continue;
-    if (["ai", "assistant"].includes(message.role) && !message.text && message.has_tool_calls)
-      continue;
+    if (["ai", "assistant"].includes(message.role)) {
+      for (const id of message.tool_call_ids ?? []) pending.delete(id);
+      if (!message.text.trim() && !message.reasoning_summary && message.has_tool_calls) continue;
+    }
 
     if (message.role === "tool") {
       const item = toolItem(message);
@@ -147,7 +162,8 @@ export function projectConversationTimeline({
     result.item.activity = activityByKey.get(key) ?? null;
   }
 
-  if (!activeRun) return rows;
+  // A terminal event can arrive before the final checkpoint refresh.
+  if (!activeRun) return [...rows, ...pending.values()];
 
   const currentGroup = groups.at(-1);
   const currentKeys =
@@ -178,6 +194,19 @@ export function projectConversationTimeline({
 
   for (const step of steps) {
     const item = activityItem(step);
+    const reply = item.kind === "tool" && item.callId ? pending.get(item.callId) : null;
+    if (reply && item.callId) {
+      pending.delete(item.callId);
+      // Keep the first model request with its tool, rather than creating an
+      // extra empty operation group immediately above the assistant text.
+      if (currentProcess && !currentProcess.items.some((entry) => entry.kind === "tool")) {
+        rows.splice(rows.length - 1, 0, reply);
+      } else {
+        if (currentProcess) currentProcess.active = false;
+        rows.push(reply);
+        currentProcess = null;
+      }
+    }
     const matched = item.kind === "tool" ? toolItems.get(item.key) : null;
     if (matched) {
       matched.item.activity = step;
@@ -211,5 +240,6 @@ export function projectConversationTimeline({
   }
   currentProcess.active = true;
   currentProcess.awaitingEvent = !currentProcess.items.some((item) => item.status === "running");
+  if (pending.size) rows.splice(rows.length - 1, 0, ...pending.values());
   return rows;
 }

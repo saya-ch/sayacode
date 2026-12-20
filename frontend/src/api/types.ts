@@ -84,6 +84,8 @@ export interface AgentMessage {
   tool_input?: Record<string, unknown> | null;
   status?: string | null;
   has_tool_calls?: boolean;
+  tool_call_ids?: string[];
+  reasoning_summary?: string | null;
 }
 
 export interface Todo {
@@ -144,6 +146,14 @@ export interface Task {
   worktree_enabled?: boolean;
 }
 
+export interface ContextUsage {
+  used_tokens: number;
+  context_length: number;
+  max_output_tokens: number;
+  summary_trigger_tokens: number | null;
+  source: "empty" | "last_call" | "estimate";
+}
+
 export interface ThreadSnapshot {
   thread_id: string;
   workspace_id: string;
@@ -152,6 +162,7 @@ export interface ThreadSnapshot {
   trust_level?: string | null;
   effective_model?: string | null;
   effective_protocol?: string | null;
+  context_usage?: ContextUsage | null;
   model_source?: "thread" | "task" | "default";
   profile_override_name?: string | null;
   queued_messages?: QueuedMessage[];

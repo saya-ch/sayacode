@@ -166,6 +166,30 @@ it("入队请求失败保留原草稿，重试复用相同消息标识避免重�
   );
 });
 
+it("公开思考摘要独立折叠，短过程正文和最终回复直接可见", async () => {
+  const message = {
+    id: "first",
+    role: "ai" as const,
+    has_tool_calls: true,
+    reasoning_summary: "核对调用关系",
+    text: "先看调用方",
+  };
+  await act(async () => root.render(<ChatMessage message={message} agentName="SAYA" />));
+  expect(container.querySelector("summary")?.textContent).toBe("思考摘要");
+  expect(container.querySelector("details")?.open).toBe(false);
+  expect(container.querySelector("details")?.textContent).toContain("核对调用关系");
+  expect(container.querySelector("details")?.textContent).not.toContain("先看调用方");
+  expect(container.textContent).toContain("先看调用方");
+  const long = { ...message, text: "多行过程说明。".repeat(70), reasoning_summary: null };
+  await act(async () => root.render(<ChatMessage message={long} agentName="SAYA" />));
+  expect(container.querySelector("summary")?.textContent).toContain("过程说明");
+  await act(async () =>
+    root.render(<ChatMessage message={{ ...long, has_tool_calls: false }} agentName="SAYA" />),
+  );
+  expect(container.querySelector("details")).toBeNull();
+  expect(container.textContent).toBe(long.text);
+});
+
 it("上下文摘要以可展开的摘要行显示，不冒充用户或主 Agent 发言", async () => {
   const current = state();
   current.snapshot = {
@@ -179,13 +203,29 @@ it("上下文摘要以可展开的摘要行显示，不冒充用户或主 Agent 
     ],
   };
   await act(async () =>
-    root.render(
-      <ChatMessage message={current.snapshot!.messages[0]!} agentName="SAYA" color="black" />,
-    ),
+    root.render(<ChatMessage message={current.snapshot!.messages[0]!} agentName="SAYA" />),
   );
   expect(container.querySelector('[aria-label="上下文摘要"]')).toBeTruthy();
   expect(container.querySelector("summary")?.textContent).toBe("上下文摘要");
   expect(container.textContent).toContain("已完成的上下文与当前约束");
   expect(container.textContent).not.toContain("你");
   expect(container.textContent).not.toContain("SAYA");
+});
+
+it("助手回复直接显示正文，读屏保留作者，子 Agent 通知仍显示来源", async () => {
+  await act(async () =>
+    root.render(
+      <ChatMessage agentName="SAYA" message={{ id: "a", role: "ai", text: "处理完成" }} />,
+    ),
+  );
+  expect(container.querySelector('article[aria-label="SAYA"]')?.textContent).toBe("处理完成");
+  await act(async () =>
+    root.render(
+      <ChatMessage
+        agentName="SAYA"
+        message={{ id: "b", role: "agent_inbox", text: "结果已送达" }}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("子 Agent 通知");
 });

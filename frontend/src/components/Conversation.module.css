@@ -156,6 +156,9 @@
   width: 100%;
   padding-bottom: 29px;
 }
+.virtualRow:has(> [data-intermediate="true"]) {
+  padding-bottom: 10px;
+}
 .contextSummary {
   margin: 12px 0;
   padding: 9px 12px;
@@ -174,29 +177,8 @@
   margin-top: 9px;
   color: var(--text);
 }
-.virtualRow .message {
-  margin-bottom: 0;
-}
 .message {
   display: flex;
-  align-items: flex-start;
-  gap: 13px;
-  margin-bottom: 29px;
-}
-.avatar {
-  width: 29px;
-  height: 29px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  color: var(--surface-main);
-  background: var(--avatar-color, var(--accent));
-  font: 700 12px var(--mono);
-}
-.userMessage .avatar {
-  display: none;
 }
 .inboxMessage {
   padding: 12px;
@@ -204,14 +186,55 @@
   border: 1px solid var(--success-border);
   border-radius: 10px;
 }
-.inboxMessage .avatar {
-  background: var(--success-surface);
-  color: var(--success);
-  border-color: var(--success-border);
-}
 .messageBody {
   min-width: 0;
   flex: 1;
+}
+.disclosure {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.disclosure:not(:last-child) {
+  margin-bottom: 10px;
+}
+.disclosure summary {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+.disclosure summary::-webkit-details-marker {
+  display: none;
+}
+.disclosure summary:hover {
+  color: var(--text);
+}
+.disclosure summary span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-faint);
+  margin-left: 6px;
+}
+.disclosure[open] summary span {
+  display: none;
+}
+.disclosure[open] summary svg {
+  transform: rotate(90deg);
+}
+.disclosure .markdown {
+  margin: 6px 0 0 6px;
+  padding-left: 13px;
+  border-left: 2px solid var(--border);
+  font-size: 14px;
+  color: var(--text-muted);
+}
+.message[data-intermediate] .markdown {
+  font-size: 14px;
+  color: var(--text-muted);
 }
 .messageHeader {
   display: flex;
@@ -315,10 +338,6 @@
 }
 .markdown details summary {
   cursor: pointer;
-}
-.streamingTag {
-  color: var(--accent);
-  font-size: 12px;
 }
 .streamingText {
   color: var(--text);
@@ -612,10 +631,7 @@
   border-radius: 16px;
   padding: 12px 18px;
 }
-.userMessage .messageHeader {
-  display: none;
-}
-.userMessage p:first-child {
+.messageBody .markdown > :first-child {
   margin-top: 0;
 }
 @media (max-width: 760px) {

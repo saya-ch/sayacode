@@ -48,6 +48,62 @@ function processRows(rows: ReturnType<typeof projectConversationTimeline>): Time
   return rows.filter((row): row is TimelineProcessRow => row.kind === "process");
 }
 
+it("实时正文按工具调用分段，原生消息到达时替换对应临时段落", () => {
+  const groups = [
+    group([
+      step("m1", "model", "completed", "m1"),
+      step("a", "tool", "completed", "a"),
+      step("m2", "model", "completed", "m2"),
+      step("b", "tool", "running", "b"),
+    ]),
+  ];
+  const intermediate = [
+    { callId: "a", text: "先看代码" },
+    { callId: "b", text: "再核对测试" },
+  ];
+  const messages = [message("user", "human")];
+  const rows = projectConversationTimeline({ messages, groups, activeRun: run, intermediate });
+  expect(rows.map((row) => row.kind)).toEqual([
+    "message",
+    "message",
+    "process",
+    "message",
+    "process",
+  ]);
+  expect(processRows(rows).map((row) => row.active)).toEqual([false, true]);
+  messages.push(
+    message("ack", "ai", { has_tool_calls: true, tool_call_ids: ["a"], text: "先看代码" }),
+    message("result", "tool", { tool_call_id: "a" }),
+  );
+  const synced = projectConversationTimeline({ messages, groups, activeRun: run, intermediate });
+  expect(synced.flatMap((row) => (row.kind === "message" ? [row.message.text] : []))).toEqual([
+    "user",
+    "先看代码",
+    "再核对测试",
+  ]);
+});
+
+it("只包含公开摘要的工具调用保留为可展开消息，空调用不占位", () => {
+  const rows = projectConversationTimeline({
+    messages: [
+      message("empty", "ai", { text: "", has_tool_calls: true }),
+      message("summary", "ai", {
+        text: "",
+        has_tool_calls: true,
+        reasoning_summary: "核对输入格式",
+      }),
+      message("tool", "tool", { tool_call_id: "call" }),
+      message("reply", "ai"),
+    ],
+    groups: [],
+  });
+  expect(rows.map((row) => row.key)).toEqual([
+    "message:summary",
+    "process:tool:call",
+    "message:reply",
+  ]);
+});
+
 it("依检查点顺序穿插消息与连续工具结果，不按缺失或倒序时间戳重排", () => {
   const rows = projectConversationTimeline({
     messages: [

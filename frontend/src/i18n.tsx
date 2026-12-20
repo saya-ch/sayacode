@@ -2,6 +2,18 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 
 // 中文原文即稳定键；新增界面文案时在此补上英文，避免组件内散落语言分支。
 const english: Record<string, string> = {
+  思考摘要: "Reasoning summary",
+  过程说明: "Progress update",
+  上下文占用: "Context usage",
+  剩余容量: "Remaining tokens",
+  单次输出上限: "Max output per call",
+  自动压缩阈值: "Auto-compaction threshold",
+  未启用: "Disabled",
+  "按最近一次模型调用的输入和输出合计，下一次请求可能不同。":
+    "Input and output from the last model call. The next request may differ.",
+  "按当前保留的消息估算，未计入动态提示和工具定义。":
+    "Estimated from retained messages, excluding dynamic prompts and tool definitions.",
+  "尚无对话记录。首次调用后更新用量。": "No conversation yet. Usage updates after the first call.",
   在此工作区开始新任务: "Start a task in this workspace",
   "描述任务，或添加文件作为上下文…": "Describe a task or attach files for context…",
   连接模型: "Connect model",

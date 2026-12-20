@@ -119,11 +119,77 @@ async function mount() {
   return () => state;
 }
 
+it("上下文按最近一次模型用量刷新，忽略子线程事件并覆盖在途的旧快照", async () => {
+  const initial: ThreadSnapshot = {
+    ...snapshot("已配置"),
+    status: "running",
+    context_usage: {
+      used_tokens: 0,
+      context_length: 128000,
+      summary_trigger_tokens: 102400,
+      max_output_tokens: 8192,
+      source: "empty",
+    },
+  };
+  vi.mocked(api.snapshot).mockResolvedValue(initial);
+  const current = await mount();
+  const stream = FakeEventSource.instances[0]!;
+  const late = deferred<ThreadSnapshot>();
+  vi.mocked(api.snapshot).mockReturnValueOnce(late.promise);
+  const refreshing = current().refresh();
+  await act(async () => {
+    stream.emit(event(1, "model.completed", { usage: { input_tokens: 4500, output_tokens: 500 } }));
+    stream.emit(
+      event(2, "model.completed", {
+        usage: { input_tokens: 3900, output_tokens: 100, cache_read_tokens: 1000 },
+      }),
+    );
+    stream.emit({
+      ...event(3, "model.completed", { usage: { input_tokens: 88, output_tokens: 12 } }),
+      thread_id: "child",
+    });
+    stream.emit(event(4, "model.completed", { usage: null }));
+  });
+  expect(current().snapshot?.context_usage?.used_tokens).toBe(4000);
+  await act(async () => {
+    late.resolve(initial);
+    await refreshing;
+  });
+  expect(current().snapshot?.context_usage).toMatchObject({
+    source: "last_call",
+    used_tokens: 4000,
+    context_length: 128000,
+  });
+});
+
 async function tick(ms: number) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
 }
+
+it("并发工具前的正文只保留一次，最终流式回答不会拼入前几轮的文字", async () => {
+  const current = await mount();
+  const source = FakeEventSource.instances[0]!;
+  await act(async () => {
+    source.emit({ ...event(1, "run.started"), run_id: "run" });
+    source.emit(event(2, "assistant.delta", { delta: "先读取" }));
+    source.emit(event(3, "assistant.delta", { delta: "配置" }));
+    source.emit(event(4, "tool.started", { tool_call_id: "read" }));
+    source.emit(event(5, "tool.started", { tool_call_id: "parallel" }));
+    source.emit(event(6, "assistant.delta", { delta: "接着验证" }));
+    source.emit(event(7, "tool.started", { tool_call_id: "test" }));
+    source.emit(event(8, "assistant.delta", { delta: "已验证" }));
+  });
+  expect(current().intermediateReplies).toEqual([
+    { callId: "read", text: "先读取配置" },
+    { callId: "test", text: "接着验证" },
+  ]);
+  expect(current().liveText).toBe("已验证");
+  await act(async () => source.emit({ ...event(9, "run.started"), run_id: "next" }));
+  expect(current().liveText).toBe("");
+  expect(current().intermediateReplies).toBeUndefined();
+});
 
 it("Inbox 启动后立即将对应输入移入对话，慢快照和重复文本不复活该队列项", async () => {
   const input = {

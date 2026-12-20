@@ -32,6 +32,34 @@ export function applyRunEvent(
   event: StreamEvent,
 ): ThreadSnapshot | null {
   if (!snapshot || snapshot.thread_id !== event.thread_id) return snapshot;
+  if (event.type === "model.completed" && snapshot.context_usage) {
+    const usage = event.data.usage;
+    if (
+      !usage ||
+      typeof usage !== "object" ||
+      !("input_tokens" in usage) ||
+      !("output_tokens" in usage)
+    )
+      return snapshot;
+    const { input_tokens: input, output_tokens: output } = usage;
+    if (
+      typeof input !== "number" ||
+      !Number.isSafeInteger(input) ||
+      input <= 0 ||
+      typeof output !== "number" ||
+      !Number.isSafeInteger(output) ||
+      output < 0
+    )
+      return snapshot;
+    return {
+      ...snapshot,
+      context_usage: {
+        ...snapshot.context_usage,
+        used_tokens: input + output,
+        source: "last_call",
+      },
+    };
+  }
   if (event.type === "run.started" && event.run_id) {
     return {
       ...snapshot,

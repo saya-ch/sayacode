@@ -48,6 +48,15 @@ async def test_model_profiles_persist_without_key_echo(tmp_path: Path) -> None:
             }
         )
         assert second["name"] == "second"
+        assert host.initial_workspace_id is not None
+        app = await host._app_for_workspace(host.initial_workspace_id)
+        thread = await host.set_thread_model(app.session_id, "first")
+        assert thread["context_usage"]["context_length"] == 32_000
+        assert thread["context_usage"]["summary_trigger_tokens"] == 25_600
+        thread = await host.set_thread_model(app.session_id, "second")
+        assert thread["context_usage"]["context_length"] == 16_000
+        assert thread["context_usage"]["summary_trigger_tokens"] == 12_800
+        await host.set_thread_model(app.session_id, "first")
         assert (await host.select_profile("second"))["active_profile"] == "second"
         assert (await host.delete_profile("second"))["active_profile"] == "first"
     finally:

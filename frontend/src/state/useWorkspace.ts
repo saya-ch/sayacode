@@ -11,7 +11,7 @@ import {
   belongsToSelectedTimeline,
   refreshPlan,
 } from "./eventPolicy";
-import { emptyLiveText, reduceLiveText } from "./liveText";
+import { emptyLiveText, reduceLiveText, type IntermediateReply } from "./liveText";
 import type {
   Activity,
   ApprovalDecision,
@@ -155,6 +155,7 @@ export interface WorkspaceState {
   threadId: string | null;
   liveEvents: StreamEvent[];
   liveText: string;
+  intermediateReplies?: IntermediateReply[];
   streamResynced: boolean;
   connection: "connecting" | "connected" | "reconnecting";
   loading: boolean;
@@ -745,8 +746,10 @@ export function useWorkspace(status: StatusResponse): WorkspaceState {
           resyncBoundary &&
           event.instance_id === resyncBoundary.instanceId &&
           event.seq > resyncBoundary.seq;
+        // 用量和运行状态一起重放，避免慢快照覆盖刚结束的模型调用。
+        const updatesRun = event.type.startsWith("run.") || event.type === "model.completed";
         if (
-          event.type.startsWith("run.") &&
+          updatesRun &&
           event.thread_id &&
           (event.thread_id === threadRef.current || event.thread_id === sessionRef.current)
         ) {
@@ -759,7 +762,7 @@ export function useWorkspace(status: StatusResponse): WorkspaceState {
           if (transitions.length > 512) transitions.shift();
           runTransitions.set(owner, transitions);
         }
-        if (replayedAfterBoundary && event.type.startsWith("run.")) {
+        if (replayedAfterBoundary && updatesRun) {
           resyncRuns.push(event);
         }
         if (event.type === "session.deleted" && event.thread_id === sessionRef.current) {
@@ -780,15 +783,18 @@ export function useWorkspace(status: StatusResponse): WorkspaceState {
             (event.thread_id === root && !parentSnapshotRef.current))
         )
           refreshCurrent();
-        if (event.thread_id === root && event.type.startsWith("run.")) {
+        if (event.thread_id === root && updatesRun) {
           setParentSnapshot((old) => applyRunEvent(old, event));
         }
         if (belongsToSelectedTimeline(event, selected, root, tasksRef.current)) {
-          setLiveEvents((items) =>
-            items.some((item) => item.instance_id === event.instance_id && item.seq === event.seq)
-              ? items
-              : [...items.slice(-399), event],
-          );
+          // 正文由独立的流式缓冲区处理，不能让大量 delta 挤掉工具和模型事件。
+          if (event.type !== "assistant.delta") {
+            setLiveEvents((items) =>
+              items.some((item) => item.instance_id === event.instance_id && item.seq === event.seq)
+                ? items
+                : [...items.slice(-399), event],
+            );
+          }
           if (selected !== root && event.thread_id === selected) {
             if (event.type === "task.running") {
               setLiveTextState((old) => reduceLiveText(old, "new-run"));
@@ -803,6 +809,14 @@ export function useWorkspace(status: StatusResponse): WorkspaceState {
             ) {
               setLiveTextState((old) => reduceLiveText(old, "settled"));
             }
+          }
+          if (
+            event.type === "tool.started" &&
+            event.thread_id === selected &&
+            typeof event.data.tool_call_id === "string"
+          ) {
+            const callId = event.data.tool_call_id;
+            setLiveTextState((old) => reduceLiveText(old, "tool-start", callId));
           }
           if (event.type === "assistant.delta" && typeof event.data.delta === "string") {
             setLiveTextState((old) => reduceLiveText(old, "delta", event.data.delta as string));
@@ -821,7 +835,7 @@ export function useWorkspace(status: StatusResponse): WorkspaceState {
             lastStartedRun.current = event.run_id;
             setLiveTextState((old) => reduceLiveText(old, "new-run"));
           }
-          if (event.type.startsWith("run.")) {
+          if (updatesRun) {
             setSnapshot((old) => applyRunEvent(old, event));
           }
         }
@@ -1110,6 +1124,7 @@ export function useWorkspace(status: StatusResponse): WorkspaceState {
     threadId,
     liveEvents,
     liveText: liveTextState.text,
+    intermediateReplies: liveTextState.intermediate,
     streamResynced: liveTextState.resynced,
     connection,
     loading,

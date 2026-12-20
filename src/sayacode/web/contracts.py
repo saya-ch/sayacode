@@ -69,6 +69,8 @@ class MessageView(ApiModel):
     id: str
     role: str
     text: str
+    reasoning_summary: str | None = None
+    tool_call_ids: list[str] = Field(default_factory=list)
     created_at: str | None = None
     tool_call_id: str | None = None
     tool_name: str | None = None
@@ -142,6 +144,14 @@ class TaskView(ApiModel):
     worktree_enabled: bool | None = None
 
 
+class ContextUsageView(ApiModel):
+    used_tokens: int = Field(ge=0)
+    context_length: int = Field(gt=0)
+    max_output_tokens: int = Field(gt=0)
+    summary_trigger_tokens: int | None = None
+    source: Literal["empty", "last_call", "estimate"]
+
+
 class ThreadSnapshot(ApiModel):
     thread_id: str
     workspace_id: str
@@ -150,6 +160,7 @@ class ThreadSnapshot(ApiModel):
     trust_level: str | None = None
     effective_model: str | None = None
     effective_protocol: str | None = None
+    context_usage: ContextUsageView | None = None
     model_source: Literal["thread", "task", "default"] = "default"
     profile_override_name: str | None = None
     queued_messages: list[QueuedMessageView] = Field(default_factory=list)

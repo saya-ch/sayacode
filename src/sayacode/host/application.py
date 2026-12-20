@@ -16,7 +16,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphDrained
 from langgraph.runtime import RunControl
 
-from ..agent import AgentRuntime
+from ..agent import AgentHandle, AgentRuntime
 from ..agent.events import action_requests
 from ..application import SayacodeApp
 from ..approvals import normalize_trust
@@ -32,12 +32,29 @@ from .events import EventHub
 from .products import ProductOperations
 from .run_actions import RunActions
 from .session_operations import SessionOperations
-from .views import activity_view, message_view, session_view, task_view, todo_view
+from .views import (
+    activity_view,
+    context_usage_view,
+    message_view,
+    session_view,
+    task_view,
+    todo_view,
+)
 from .workspaces import WorkspaceRegistry, workspace_id
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+@dataclass(slots=True)
+class _ThreadState:
+    values: dict[str, Any]
+    interrupts: list[Any]
+    checkpoint_id: str
+    has_next: bool
+    handle: AgentHandle | None = None
+    edited: bool = False
 
 
 @dataclass(slots=True)
@@ -505,29 +522,29 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
                 app.invalidate_handles()
                 return {"trust_level": chosen}
 
-    async def _state(
-        self, app: SayacodeApp, thread_id: str
-    ) -> tuple[dict[str, Any], list[Any], str, bool]:
+    async def _state(self, app: SayacodeApp, thread_id: str) -> _ThreadState:
         """读取官方图快照；模型未配置时仍能读取原生 checkpoint 中的历史。"""
         try:
             handle, _ = await app._context_for_thread(thread_id)
             snapshot = await self.runtime.get_state(handle, thread_id)
             config = snapshot.config.get("configurable", {})
-            return (
+            return _ThreadState(
                 dict(snapshot.values or {}),
                 list(snapshot.interrupts),
                 str(config.get("checkpoint_id") or ""),
                 bool(snapshot.next),
+                handle,
+                bool((snapshot.metadata or {}).get("sayacode_state_operation")),
             )
         except (KeyError, ValueError, RuntimeError):
             saved = await self.runtime.checkpointer.aget_tuple(
                 cast(RunnableConfig, self.runtime.thread_config(thread_id))
             )
             if saved is None:
-                return {}, [], "", False
+                return _ThreadState({}, [], "", False)
             checkpoint = saved.checkpoint
             config = saved.config.get("configurable", {})
-            return (
+            return _ThreadState(
                 dict(checkpoint.get("channel_values", {})),
                 [],
                 str(config.get("checkpoint_id") or ""),
@@ -536,7 +553,9 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
 
     async def thread_snapshot(self, thread_id: str) -> dict[str, Any]:
         app, row, identity, record = await self._thread_ref(thread_id)
-        values, interrupts, checkpoint_id, has_next = await self._state(app, thread_id)
+        state = await self._state(app, thread_id)
+        values, interrupts = state.values, state.interrupts
+        checkpoint_id, has_next = state.checkpoint_id, state.has_next
         messages = list(values.get("messages") or [])
         call_candidates: dict[str, list[Mapping[str, Any]]] = {}
         for item in messages:
@@ -584,6 +603,7 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
         )
         effective_model = explicit_model or inherited_model
         effective_protocol = None
+        context_usage = None
         try:
             inherited_profile = (
                 Profile.from_dict(record.profile_snapshot)
@@ -596,6 +616,9 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
         else:
             effective_model = effective_profile.name
             effective_protocol = effective_profile.protocol
+            context_usage = context_usage_view(
+                messages, effective_profile, state.handle, edited=state.edited
+            )
         queued_messages = await self.queued_messages(thread_id)
         pending_inbox = await app.task_inbox.pending(thread_id)
         return {
@@ -625,6 +648,7 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
             ),
             "effective_model": effective_model,
             "effective_protocol": effective_protocol,
+            "context_usage": context_usage,
             "model_source": "thread" if explicit_model else "task" if record else "default",
             "profile_override_name": explicit_model,
             "queued_messages": queued_messages,
@@ -853,10 +877,10 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
         if thread_id in self._runs:
             raise ValueError("此会话已有正在执行的请求")
         self._assert_session_can_run(app, thread_id, row)
-        _, interrupts, _, has_next = await self._state(app, thread_id)
-        if interrupts:
+        state = await self._state(app, thread_id)
+        if state.interrupts:
             raise ValueError("此会话有待批准操作，请先处理审批")
-        if has_next:
+        if state.has_next:
             raise ValueError("此会话有尚未完成的执行，请先继续原运行")
         selected = message.strip()
         if not selected:
@@ -961,10 +985,10 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
             raise ValueError("此会话仍在执行")
         if app.active_wake_for(thread_id) is not None:
             raise ValueError("此会话正在处理排队消息，请等待当前运行结束")
-        _, interrupts, current_id, _ = await self._state(app, thread_id)
-        if not interrupts or current_id != checkpoint_id:
+        state = await self._state(app, thread_id)
+        if not state.interrupts or state.checkpoint_id != checkpoint_id:
             raise ValueError("审批快照已变化，请刷新后重试")
-        actions = action_requests(interrupts)
+        actions = action_requests(state.interrupts)
         if len(actions) != len(decisions):
             raise ValueError("审批决定与待批准操作数量不一致")
         if grants and (await app._load_thread_policy(thread_id)).trust_level != "ask":

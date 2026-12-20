@@ -1,0 +1,130 @@
+.meter {
+  --meter-ink: var(--text-muted);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.meter[data-tone="warning"] {
+  --meter-ink: var(--warning);
+}
+.meter[data-tone="danger"] {
+  --meter-ink: var(--danger);
+}
+.trigger,
+.compact {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--meter-ink);
+  background: transparent;
+  min-height: 34px;
+  padding: 0 8px;
+}
+.trigger:hover,
+.trigger[aria-expanded="true"] {
+  background: var(--surface-elevated);
+}
+.panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 9px);
+  z-index: 20;
+  width: min(284px, 100%);
+  max-height: min(49dvh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 15px 16px;
+  background: var(--surface-main);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow:
+    0 8px 32px #26221a14,
+    0 1px 5px #26221a09;
+  font-size: 12px;
+}
+.heading,
+.panel dl div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.heading {
+  font-size: 14px;
+}
+.heading b {
+  color: var(--meter-ink);
+}
+.bar {
+  height: 5px;
+  margin: 11px 0 6px;
+  border-radius: 4px;
+  background: var(--surface-hover);
+  overflow: hidden;
+}
+.bar div {
+  height: 100%;
+  background: var(--meter-ink);
+}
+.counts {
+  font-family: var(--mono);
+  color: var(--text-muted);
+}
+.panel dl {
+  display: grid;
+  gap: 7px;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+  padding-top: 11px;
+}
+.panel dt {
+  color: var(--text-muted);
+}
+.panel dd,
+.panel p {
+  margin: 0;
+}
+.panel p {
+  color: var(--text-faint);
+  line-height: 1.6;
+}
+.compact {
+  color: var(--text);
+  margin-top: 12px;
+  width: 100%;
+  background: var(--surface-elevated);
+}
+.compact:hover {
+  background: var(--surface-hover);
+}
+@media (max-width: 650px) {
+  .trigger {
+    padding: 0 4px;
+    min-height: 40px;
+    gap: 4px;
+  }
+  .panel {
+    right: -38px;
+    width: min(284px, calc(100vw - 44px));
+  }
+}
+@media (max-width: 360px) {
+  .trigger svg {
+    display: none;
+  }
+}
+/* A short viewport makes the composer scroll independently. */
+@media (max-height: 540px) {
+  .panel {
+    position: fixed;
+    right: 50%;
+    bottom: 50%;
+    transform: translate(50%, 50%);
+    width: min(284px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+  }
+}

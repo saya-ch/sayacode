@@ -5,8 +5,45 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from ..agent.events import _message_text
+from langchain_core.messages.utils import count_tokens_approximately
+
+from ..agent import AgentHandle
+from ..agent.events import _message_text, public_reasoning_summary
+from ..agent.graph import summary_trigger_for
+from ..config import Profile
 from ..tasks.records import TaskRecord
+
+
+def context_usage_view(
+    messages: list[Any], profile: Profile, handle: AgentHandle | None, *, edited: bool
+) -> dict[str, Any]:
+    """只计算当前窗口。上一轮的输入通常已经包含更早的历史，不能累加各轮用量。"""
+    used = 0
+    source = "empty"
+    if messages:
+        # 手动压缩可能保留最后一条旧回复，此时它的用量仍指向压缩前的上下文。
+        last = messages[-1]
+        usage = getattr(last, "usage_metadata", None)
+        if not edited and getattr(last, "type", "") == "ai" and isinstance(usage, Mapping):
+            incoming = usage.get("input_tokens")
+            outgoing = usage.get("output_tokens")
+            if type(incoming) is int and incoming > 0 and type(outgoing) is int and outgoing >= 0:
+                used = incoming + outgoing
+                source = "last_call"
+        if not used:
+            source = "estimate"
+            try:
+                used = count_tokens_approximately(messages)
+            except (TypeError, ValueError, KeyError, AttributeError):
+                # 旧版或第三方消息可能无法计数，不能影响历史读取。
+                used = sum((len(_message_text(msg)) + 3) // 4 + 3 for msg in messages)
+    return {
+        "used_tokens": used,
+        "context_length": profile.context_length,
+        "max_output_tokens": profile.max_output_tokens,
+        "summary_trigger_tokens": summary_trigger_for(profile, handle.model if handle else None),
+        "source": source,
+    }
 
 
 def session_view(row: Mapping[str, Any], workspace_id: str) -> dict[str, Any]:
@@ -57,6 +94,11 @@ def message_view(
         "id": str(getattr(message, "id", None) or f"message-{index}"),
         "role": str(role),
         "text": _message_text(message),
+        "reasoning_summary": public_reasoning_summary(message),
+        "tool_call_ids": [
+            str(item["id"]) for item in getattr(message, "tool_calls", []) or []
+            if isinstance(item, Mapping) and item.get("id")
+        ],
         "created_at": extras.get("created_at") if isinstance(extras, dict) else None,
         "tool_call_id": call_id or None,
         "tool_name": getattr(message, "name", None) or call.get("name"),
@@ -111,4 +153,6 @@ def todo_view(todo: Any, index: int) -> dict[str, str]:
     return {"id": f"todo-{index}", "content": str(todo), "status": "pending"}
 
 
-__all__ = ["activity_view", "message_view", "session_view", "task_view", "todo_view"]
+__all__ = [
+    "activity_view", "context_usage_view", "message_view", "session_view", "task_view", "todo_view"
+]

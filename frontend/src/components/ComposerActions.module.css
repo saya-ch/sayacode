@@ -3,6 +3,7 @@
   min-width: 0;
 }
 .controls {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -125,7 +126,7 @@
   min-width: 0;
   max-width: min(36%, 225px);
 }
-.selectWrap:last-child {
+.selectWrap + .selectWrap {
   margin-left: auto;
 }
 .selectFrame {

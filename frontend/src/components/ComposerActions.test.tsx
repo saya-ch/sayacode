@@ -89,6 +89,80 @@ async function click(text: string) {
   await act(async () => button?.click());
 }
 
+it("上下文表盘显示用量和阈值，从详情复用当前线程压缩操作", async () => {
+  const current = state();
+  const usage = {
+    used_tokens: 32000,
+    context_length: 128000,
+    max_output_tokens: 8192,
+    summary_trigger_tokens: 102400,
+    source: "last_call" as const,
+  };
+  current.snapshot = {
+    ...snapshot(),
+    context_usage: usage,
+    messages: [
+      { id: "u", role: "human", text: "问题" },
+      { id: "a", role: "ai", text: "回答" },
+    ],
+  };
+  await render(current);
+  await click("上下文占用 25%");
+  const panel = container.querySelector('section[aria-label="上下文占用"]');
+  expect(panel?.textContent).toContain("32,000 / 128,000 tokens");
+  expect(panel?.textContent).toContain("96,000");
+  expect(panel?.textContent).toContain("102,400");
+  expect(panel?.textContent).toContain("8,192");
+  await click("压缩上下文");
+  expect(current.compactCurrent).toHaveBeenCalledOnce();
+  expect(container.querySelector('section[aria-label="上下文占用"]')).toBeNull();
+  await render({
+    ...current,
+    snapshot: {
+      ...snapshot(),
+      status: "running",
+      context_usage: {
+        ...usage,
+        used_tokens: 50,
+        source: "estimate",
+        summary_trigger_tokens: null,
+      },
+    },
+  });
+  await click("上下文占用 ≈<1%");
+  expect(container.textContent).toContain("未启用");
+  expect(container.textContent).not.toContain("压缩上下文");
+  await render(state("child"));
+  expect(container.textContent).not.toContain("上下文占用");
+  expect(container.querySelector('button[aria-label^="上下文占用"]')).toBeNull();
+});
+
+it("窗口用尽时限制进度条并保留真实计数，支持 Escape 收起", async () => {
+  const current = state();
+  current.snapshot = {
+    ...snapshot(),
+    context_usage: {
+      used_tokens: 1500,
+      context_length: 1000,
+      max_output_tokens: 100,
+      summary_trigger_tokens: 800,
+      source: "last_call",
+    },
+  };
+  await render(current);
+  await click("上下文占用 150%");
+  expect(container.textContent).toContain("1,500 / 1,000 tokens");
+  expect(container.querySelector("dd")?.textContent).toBe("0");
+  const button = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="上下文占用 150%"]',
+  )!;
+  await act(async () => {
+    button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(button);
+});
+
 it("选择 Skill 走统一线程操作，成功后显示持续标签和提示，标签支持解除", async () => {
   const current = state();
   await render(current);

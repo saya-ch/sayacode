@@ -78,15 +78,7 @@ function RunElapsed({ startedAt }: { startedAt: string }) {
   return <>{elapsed(startedAt, now) || "0s"}</>;
 }
 
-export function ChatMessage({
-  message,
-  agentName,
-  color,
-}: {
-  message: AgentMessage;
-  agentName: string;
-  color: string;
-}) {
+export function ChatMessage({ message, agentName }: { message: AgentMessage; agentName: string }) {
   const { t, language } = useI18n();
   if (message.role === "system") return null;
   if (message.role === "context_summary") {
@@ -105,38 +97,66 @@ export function ChatMessage({
   }
   const user = message.role === "human" || message.role === "user";
   const inbox = message.role === "agent_inbox";
+  const author = user ? t("你") : inbox ? t("子 Agent 通知") : agentName;
+  const assistant = message.role === "ai" || message.role === "assistant";
+  const intermediate = assistant && message.has_tool_calls;
+  const summary = assistant ? message.reasoning_summary : null;
+  const body = message.text.trim() && (
+    <div className={styles.markdown}>
+      {inbox ? (
+        <p>{message.text}</p>
+      ) : (
+        <Suspense fallback={<p>{message.text}</p>}>
+          <MarkdownContent text={message.text} />
+        </Suspense>
+      )}
+    </div>
+  );
   return (
     <article
+      aria-label={author}
+      data-intermediate={intermediate || undefined}
       className={`${styles.message} ${user ? styles.userMessage : ""} ${inbox ? styles.inboxMessage : ""}`}
     >
-      <div
-        className={styles.avatar}
-        style={!user ? ({ "--avatar-color": color } as React.CSSProperties) : undefined}
-        aria-hidden="true"
-      >
-        {user ? t("你") : inbox ? "N" : agentName.slice(0, 1)}
-      </div>
       <div className={styles.messageBody}>
-        <div className={styles.messageHeader}>
-          <strong>{user ? t("你") : inbox ? t("子 Agent 通知") : agentName}</strong>
-          {message.created_at && (
-            <time dateTime={message.created_at}>
-              {new Date(message.created_at).toLocaleTimeString(
-                language === "en" ? "en-US" : "zh-CN",
-                { hour12: false },
-              )}
-            </time>
-          )}
-        </div>
-        <div className={styles.markdown}>
-          {inbox ? (
-            <p>{message.text}</p>
-          ) : (
-            <Suspense fallback={<p>{message.text}</p>}>
-              <MarkdownContent text={message.text} />
-            </Suspense>
-          )}
-        </div>
+        {inbox && (
+          <div className={styles.messageHeader}>
+            <strong>{author}</strong>
+            {message.created_at && (
+              <time dateTime={message.created_at}>
+                {new Date(message.created_at).toLocaleTimeString(
+                  language === "en" ? "en-US" : "zh-CN",
+                  { hour12: false },
+                )}
+              </time>
+            )}
+          </div>
+        )}
+        {summary && (
+          <details className={styles.disclosure}>
+            <summary>
+              <ChevronRight size={14} aria-hidden="true" />
+              {t("思考摘要")}
+            </summary>
+            <div className={styles.markdown}>
+              <Suspense fallback={<p>{summary}</p>}>
+                <MarkdownContent text={summary} />
+              </Suspense>
+            </div>
+          </details>
+        )}
+        {intermediate && (message.text.length > 360 || message.text.split("\n").length > 6) ? (
+          <details className={styles.disclosure}>
+            <summary>
+              <ChevronRight size={14} aria-hidden="true" />
+              {t("过程说明")}
+              <span>{message.text.trim().split("\n", 1)[0]}</span>
+            </summary>
+            {body}
+          </details>
+        ) : (
+          body
+        )}
       </div>
     </article>
   );
@@ -283,8 +303,14 @@ export function Conversation({
         messages: state.snapshot?.messages ?? [],
         groups: activityGroups,
         activeRun: state.snapshot?.active_run,
+        intermediate: state.intermediateReplies,
       }),
-    [state.snapshot?.messages, state.snapshot?.active_run, activityGroups],
+    [
+      state.snapshot?.messages,
+      state.snapshot?.active_run,
+      activityGroups,
+      state.intermediateReplies,
+    ],
   );
   const rowCount = timelineRows.length + (state.liveText ? 1 : 0);
   const activeProcessItems = timelineRows.reduce(
@@ -539,7 +565,7 @@ export function Conversation({
                           style={{ transform: `translateY(${item.start}px)` }}
                         >
                           {row?.kind === "message" ? (
-                            <ChatMessage message={row.message} agentName={name} color={color} />
+                            <ChatMessage message={row.message} agentName={name} />
                           ) : row?.kind === "process" ? (
                             <ConversationProcess
                               row={row}
@@ -547,23 +573,12 @@ export function Conversation({
                               runStatus={currentStatus}
                             />
                           ) : (
-                            <article className={styles.message} aria-live="polite">
-                              <div
-                                className={styles.avatar}
-                                style={{ "--avatar-color": color } as React.CSSProperties}
-                                aria-hidden="true"
-                              >
-                                {name.slice(0, 1)}
-                              </div>
-                              <div className={styles.messageBody}>
-                                <div className={styles.messageHeader}>
-                                  <strong>{name}</strong>
-                                  {runActive && (
-                                    <span className={styles.streamingTag}>{t("正在回复")}</span>
-                                  )}
-                                </div>
-                                <div className={styles.streamingText}>{state.liveText}</div>
-                              </div>
+                            <article
+                              className={styles.streamingText}
+                              aria-live="polite"
+                              aria-label={runActive ? name + " · " + t("正在回复") : name}
+                            >
+                              {state.liveText}
                             </article>
                           )}
                         </div>

@@ -20,6 +20,7 @@ import { useI18n } from "../i18n";
 import { useProduct } from "../products/useProduct";
 import { canEditThreadContext } from "../lib/threadContext";
 import { ThreadContextStatus } from "./ThreadContextStatus";
+import { ContextMeter } from "./ContextMeter";
 import styles from "./ComposerActions.module.css";
 
 export interface ComposerActionsProps {
@@ -406,6 +407,17 @@ export function ComposerActions({
               <ChevronDown size={12} aria-hidden="true" />
             </div>
           </div>
+        )}
+        {snapshot?.context_usage && (
+          <ContextMeter
+            key={snapshot.thread_id}
+            usage={snapshot.context_usage}
+            onCompact={
+              canThreadAction && !actionBusy && snapshot.messages.length >= 2
+                ? () => void run(() => state.compactCurrent())
+                : undefined
+            }
+          />
         )}
       </div>
       <ThreadContextStatus feedback={state.contextFeedback} className={styles.feedback} />

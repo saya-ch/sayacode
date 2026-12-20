@@ -40,6 +40,32 @@ def _final_text(state: Any) -> str:
     return ""
 
 
+def public_reasoning_summary(message: Any) -> str | None:
+    """只接收模型明确返回的公开摘要块，绝不把原始推理当作摘要。"""
+    if not isinstance(message, AIMessage):
+        return None
+    parts: list[str] = []
+    content = message.content
+    blocks = list(content) if isinstance(content, list) else []
+    # 兼容将 Responses 元数据置于 additional_kwargs 的适配器。
+    reasoning = message.additional_kwargs.get("reasoning")
+    if isinstance(reasoning, dict):
+        blocks.append({"type": "reasoning", "summary": reasoning.get("summary")})
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("thought"):
+            continue
+        items = block.get("summary") if block.get("type") == "reasoning" else [block]
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or item.get("thought") or item.get("type") != "summary_text":
+                continue
+            text = item.get("text")
+            if isinstance(text, str) and text.strip() and text.strip() not in parts:
+                parts.append(text.strip())
+    return "\n\n".join(parts) or None
+
+
 def _message_text(message: Any) -> str:
     """取消息正文，兼容字符串和块列表两种形态。"""
     if isinstance(message, Command):
@@ -56,11 +82,19 @@ def _message_text(message: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, list):
-        assistant = getattr(message, "type", "") in {"ai", "assistant"}
+        assistant = isinstance(message, AIMessage) or getattr(message, "type", "") in {
+            "ai", "assistant"
+        }
         parts: list[str] = []
         for item in value:
             if isinstance(item, dict):
-                if assistant and item.get("type") in {"reasoning", "thinking"}:
+                if assistant and (
+                    item.get("thought")
+                    or item.get("type") in {
+                        "reasoning", "thinking", "redacted_thinking", "reasoning_content",
+                        "summary_text",
+                    }
+                ):
                     continue
                 parts.append(str(item.get("text", "")))
             else:

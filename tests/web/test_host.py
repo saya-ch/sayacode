@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage
 from sayacode.config import Config, ConfigRepository, Profile
 from sayacode.host.application import WebHost
 from sayacode.host.events import EventHub
+from sayacode.web.contracts import ThreadSnapshot
 from tests.support import ContractModel
 
 
@@ -97,11 +98,67 @@ async def test_unconfigured_host_can_create_workspaces_and_sessions(tmp_path: Pa
         assert len(await host.list_sessions(second["id"])) == 1
         created = await host.create_session(initial["id"], "新任务")
         assert created["title"] == "新任务"
-        assert (await host.thread_snapshot(created["id"]))["messages"] == []
+        snapshot = await host.thread_snapshot(created["id"])
+        assert snapshot["messages"] == []
+        assert snapshot["context_usage"] is None
         with pytest.raises(ValueError, match="请先.*配置"):
             await host.start_run(created["id"], "执行任务")
         assert host._apps[initial["id"]].runtime is host._apps[second["id"]].runtime
         assert host._apps[initial["id"]].tasks is host._apps[second["id"]].tasks
+    finally:
+        await host.aclose()
+
+
+async def test_context_usage_follows_latest_call_and_compaction(tmp_path: Path) -> None:
+    host = await _configured_host(tmp_path)
+    try:
+        assert host.initial_workspace_id is not None
+        app = await host._app_for_workspace(host.initial_workspace_id)
+        app.model_override = ContractModel(
+            responses=[
+                AIMessage(
+                    content="第一次",
+                    usage_metadata={"input_tokens": 900, "output_tokens": 100, "total_tokens": 1000},
+                ),
+                AIMessage(
+                    content="第二次",
+                    usage_metadata={"input_tokens": 3000, "output_tokens": 200, "total_tokens": 3200},
+                ),
+                AIMessage(content="简短摘要"),
+                AIMessage(
+                    content="继续",
+                    usage_metadata={"input_tokens": 400, "output_tokens": 20, "total_tokens": 420},
+                ),
+            ]
+        )
+        thread_id = app.session_id
+
+        async def usage() -> dict[str, object]:
+            snapshot = ThreadSnapshot.model_validate(await host.thread_snapshot(thread_id))
+            assert snapshot.context_usage is not None
+            return snapshot.context_usage.model_dump()
+
+        assert await usage() == {
+            "used_tokens": 0,
+            "context_length": 8192,
+            "max_output_tokens": 512,
+            "summary_trigger_tokens": None,
+            "source": "empty",
+        }
+        for text in ("第一轮", "第二轮"):
+            await host.start_run(thread_id, text)
+            await asyncio.wait_for(host._runs[thread_id].task, timeout=15)
+        latest = await usage()
+        assert latest["used_tokens"] == 3200
+        assert latest["source"] == "last_call"
+        assert (await host.compact_thread(thread_id))["compacted"]
+        compacted = await usage()
+        assert compacted["source"] == "estimate"
+        assert isinstance(compacted["used_tokens"], int)
+        assert 0 < compacted["used_tokens"] < 3200
+        await host.start_run(thread_id, "压缩后继续")
+        await asyncio.wait_for(host._runs[thread_id].task, timeout=15)
+        assert (await usage())["used_tokens"] == 420
     finally:
         await host.aclose()
 
@@ -121,6 +178,8 @@ async def test_run_keeps_checkpoint_and_events_after_browser_disconnect(tmp_path
         assert model.calls == 1
         snapshot = await host.thread_snapshot(thread_id)
         assert snapshot["messages"][-1]["text"] == "done"
+        assert snapshot["context_usage"]["source"] == "estimate"
+        assert snapshot["context_usage"]["used_tokens"] > 0
         events = list(host.events._events)
         assert any(event["type"] == "run.started" for event in events)
         assert any(event["type"] == "model.started" for event in events)
