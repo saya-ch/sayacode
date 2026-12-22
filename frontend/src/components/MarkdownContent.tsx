@@ -8,7 +8,7 @@ function isSafeUrl(url: string): string {
   if (!trimmed) return "";
   if (
     trimmed.startsWith("#") ||
-    trimmed.startsWith("/") ||
+    (trimmed.startsWith("/") && !trimmed.startsWith("//")) ||
     trimmed.startsWith("./") ||
     trimmed.startsWith("../")
   ) {

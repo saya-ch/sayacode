@@ -430,7 +430,7 @@ describe("acceptance rework regressions (R1-R6 & appendix A-G)", () => {
     expect(sessionStorage.getItem(keyB)).toBeTruthy();
   });
 
-  it("M. slash command requiring confirm preserves draft until confirmed", async () => {
+  it("M. slash command requiring confirm preserves draft and stays intercepted on retry Enter", async () => {
     const onExecuteCommand = vi.fn();
     const current = makeState();
     await renderConversation(current, { onExecuteCommand });
@@ -443,6 +443,15 @@ describe("acceptance rework regressions (R1-R6 & appendix A-G)", () => {
     });
     expect(onExecuteCommand).toHaveBeenCalledTimes(1);
     expect(area.value).toBe("/compact");
+    expect(current.send).not.toHaveBeenCalled();
+
+    // After cancelling confirmation dialog, pressing Enter again must NOT send raw "/compact".
+    await act(async () => {
+      area.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onExecuteCommand).toHaveBeenCalledTimes(2);
     expect(current.send).not.toHaveBeenCalled();
   });
 

@@ -376,13 +376,21 @@ export function Trajectory({ activity, liveEvents, agentName, agentColor }: Traj
   useEffect(() => {
     if (!pendingJumpId) return;
     const index = rows.findIndex((row) => row.kind === "step" && row.id === pendingJumpId);
-    if (index === -1) return;
+    if (index === -1) {
+      setPendingJumpId(null);
+      return;
+    }
     virtualizer.scrollToIndex(index, { align: "center" });
     setHighlightedId(pendingJumpId);
     setPendingJumpId(null);
+  }, [pendingJumpId, rows, virtualizer]);
+
+  // Clear highlight on its own effect so clearing pendingJumpId never cancels the timer.
+  useEffect(() => {
+    if (!highlightedId) return;
     const timer = window.setTimeout(() => setHighlightedId(null), 2200);
     return () => window.clearTimeout(timer);
-  }, [pendingJumpId, rows, virtualizer]);
+  }, [highlightedId]);
 
   const toggle = (id: string) =>
     setExpanded((old) => {

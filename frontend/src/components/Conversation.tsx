@@ -646,8 +646,7 @@ export function Conversation({
       return;
     }
     if (command.requiresConfirm) {
-      // Keep the draft intact so cancelling the confirmation dialog never wipes user input.
-      setSlashDismissedFor(draft);
+      // Keep draft and slash menu active so cancelling confirmation never lets Enter send raw "/compact".
       if (onExecuteCommand) onExecuteCommand(command);
       return;
     }

@@ -678,7 +678,7 @@ export function indexGitDiff(
           remainingNew = m[4] !== undefined ? Number.parseInt(m[4], 10) : 1;
         }
       } else if (inActiveHunk) {
-        if (line.startsWith(" ")) {
+        if (line.startsWith(" ") || line === "") {
           remainingOld = Math.max(0, remainingOld - 1);
           remainingNew = Math.max(0, remainingNew - 1);
         } else if (line.startsWith("-")) {

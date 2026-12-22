@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, WrapText } from "lucide-react";
 import { useI18n } from "../i18n";
 import styles from "./CodeBlock.module.css";
@@ -562,6 +562,17 @@ export function tokenizeCode(code: string, language: SupportedLanguage): Token[]
 }
 
 const collapseStateStore = new Map<string, boolean>();
+const MAX_COLLAPSE_CACHE_ENTRIES = 500;
+
+function rememberCollapseState(key: string, expanded: boolean) {
+  if (collapseStateStore.has(key)) {
+    collapseStateStore.delete(key);
+  } else if (collapseStateStore.size >= MAX_COLLAPSE_CACHE_ENTRIES) {
+    const oldest = collapseStateStore.keys().next().value;
+    if (oldest !== undefined) collapseStateStore.delete(oldest);
+  }
+  collapseStateStore.set(key, expanded);
+}
 
 export function clearCodeBlockCollapseState() {
   collapseStateStore.clear();
@@ -615,8 +626,27 @@ export function CodeBlock({ code, language, scopeKey }: CodeBlockProps) {
 
   const setExpanded = (next: boolean) => {
     setExpandedState(next);
-    if (scopeKey) collapseStateStore.set(scopeKey, next);
+    if (scopeKey) rememberCollapseState(scopeKey, next);
   };
+
+  useEffect(() => {
+    if (!collapsible) {
+      setExpandedState(true);
+    } else if (scopeKey && collapseStateStore.has(scopeKey)) {
+      setExpandedState(collapseStateStore.get(scopeKey)!);
+    } else {
+      setExpandedState(false);
+    }
+  }, [scopeKey, collapsible]);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimer.current !== null) {
+        window.clearTimeout(resetTimer.current);
+        resetTimer.current = null;
+      }
+    };
+  }, []);
 
   const visibleCode = useMemo(() => {
     if (!collapsible || expanded) return code;

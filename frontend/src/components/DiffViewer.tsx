@@ -376,11 +376,23 @@ export function DiffViewer({
   const activeFile = useMemo(() => {
     if (!doc.files.length) return null;
     if (selectedFileId) {
-      const found = doc.files.find((f) => f.id === selectedFileId);
+      const pool = filter.trim() ? filteredFiles : doc.files;
+      const found = pool.find((f) => f.id === selectedFileId);
       if (found) return found;
     }
-    return filteredFiles[0] ?? doc.files[0];
-  }, [doc.files, filteredFiles, selectedFileId]);
+    return filteredFiles[0] ?? (filter.trim() ? null : doc.files[0]);
+  }, [doc.files, filteredFiles, filter, selectedFileId]);
+
+  // Reset file selection, filter, and raw toggle when a new diff document is loaded.
+  const docSignature = `${doc.metadata.patchSha256 ?? ""}:${doc.rawText.length}:${doc.files.length}:${doc.files[0]?.displayPath ?? ""}`;
+  useEffect(() => {
+    setSelectedFileId(null);
+    setFilter("");
+    setRawOpen(doc.malformed && doc.files.length === 0);
+    setActiveHunkIndex(0);
+    setExpandLongLines(false);
+    hunkRefs.current = [];
+  }, [docSignature, doc.malformed, doc.files.length]);
 
   useEffect(() => {
     setActiveHunkIndex(0);
@@ -675,6 +687,7 @@ export function DiffViewer({
                 <button
                   type="button"
                   className={`${shared.secondaryButton} ${shared.small}`}
+                  disabled={rawOpen && doc.files.length === 0}
                   onClick={() => setRawOpen((value) => !value)}
                 >
                   <Code2 size={13} />
@@ -743,6 +756,11 @@ export function DiffViewer({
                         </button>
                       );
                     })}
+                    {filteredFiles.length === 0 && (
+                      <div className={styles.emptyFilter}>
+                        {t("没有匹配该路径过滤条件的文件。")}
+                      </div>
+                    )}
                   </div>
                 </aside>
               )}

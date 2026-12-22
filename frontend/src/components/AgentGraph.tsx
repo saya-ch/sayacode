@@ -305,6 +305,12 @@ export function AgentGraph({
   const [matchIndex, setMatchIndex] = useState(0);
   const [expanded, setExpanded] = useState(false);
 
+  useEffect(() => {
+    setCollapsedIds(new Set());
+    setQuery("");
+    setMatchIndex(0);
+  }, [rootThreadId]);
+
   const trimmedQuery = query.trim().toLowerCase();
 
   const tree = useMemo(() => buildSafeAgentTree(rootThreadId, tasks), [rootThreadId, tasks]);
