@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SAYACODE",
-  "version": "3.4.1",
+  "version": "3.5.0",
   "identifier": "io.github.saya-ch.sayacode",
   "build": { "frontendDist": "./ui" },
   "app": {
