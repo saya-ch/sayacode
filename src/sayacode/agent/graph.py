@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping, Sequence, cast
 
 from langchain.agents import create_agent
@@ -27,8 +28,8 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.runtime import Runtime
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 
-from ..approvals import QUERY_TOOLS
 from ..config import Profile
+from ..tools.metadata import RETRYABLE_QUERY_TOOLS
 from ..tools.search import WorkspaceFileSearchMiddleware
 from .context import AgentContext, AgentHandle
 from .summary import ResilientSummarizationMiddleware
@@ -257,7 +258,7 @@ class CompletionGuardMiddleware(AgentMiddleware):
                 break
         return False
 
-    _WRITE_TOOLS = frozenset({"write_file", "search_replace", "delete_file"})
+    _WRITE_TOOLS = frozenset({"write_file", "search_replace", "multi_edit", "delete_file"})
     @classmethod
     def _has_write_activity(cls, messages: Sequence[Any]) -> bool:
         """判断本轮（最近一次真人请求之后）是否出现过写操作工具调用。
@@ -277,6 +278,26 @@ class CompletionGuardMiddleware(AgentMiddleware):
                     if name in cls._WRITE_TOOLS:
                         return True
         return False
+
+
+_NON_RETRYABLE_TOOL_ERRORS = (
+    ValueError,
+    TypeError,
+    KeyError,
+    FileNotFoundError,
+    IsADirectoryError,
+    NotADirectoryError,
+    PermissionError,
+    LookupError,
+    UnicodeError,
+    SyntaxError,
+    re.error,
+)
+
+
+def _is_retryable_tool_error(exc: Exception) -> bool:
+    """跳过确定性的参数校验、路径或解析错误，仅对瞬时故障自动重试。"""
+    return not isinstance(exc, _NON_RETRYABLE_TOOL_ERRORS)
 
 
 def build_graph(
@@ -314,8 +335,9 @@ def build_graph(
                 max_retries=profile.tool_retries,
                 tools=cast(
                     list[BaseTool | str],
-                    sorted(QUERY_TOOLS),
+                    sorted(RETRYABLE_QUERY_TOOLS),
                 ),
+                retry_on=_is_retryable_tool_error,
             )
         )
     middleware.append(

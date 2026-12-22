@@ -55,6 +55,10 @@ class TraceView(ApiModel):
 class ToolView(ApiModel):
     name: str
     description: str = ""
+    effect: str | None = None
+    read_only: bool | None = None
+    destructive: bool | None = None
+    workspace_scoped_auto: bool | None = None
 
 
 class GrantResult(ApiModel):

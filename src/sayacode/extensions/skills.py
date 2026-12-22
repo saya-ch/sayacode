@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -26,6 +26,7 @@ from langgraph.types import Command
 from typing_extensions import NotRequired
 
 from ..config import Profile
+from ..tools.metadata import annotate_tool
 
 _NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _MAX_METADATA_BYTES = 64 * 1024
@@ -95,26 +96,51 @@ class SkillState(AgentState):
 
 
 class SkillRegistry:
-    """从用户目录与当前 Agent 工作区发现标准 SKILL.md。"""
+    """从全局目录、用户目录与当前工作区发现标准 SKILL.md。"""
 
-    def __init__(self, user_root: Path, workspace: Path) -> None:
+    def __init__(
+        self,
+        user_root: Path,
+        workspace: Path,
+        *,
+        extra_user_roots: Sequence[Path] = (),
+    ) -> None:
         self.user_root = user_root.expanduser().resolve()
         self.workspace = workspace.expanduser().resolve()
+        self.extra_user_roots = tuple(
+            Path(item).expanduser().resolve() for item in extra_user_roots
+        )
 
     def _workspace(self, workspace: Path | None) -> Path:
         return (workspace or self.workspace).expanduser().resolve()
 
     def _roots(self, workspace: Path | None) -> list[tuple[str, Path]]:
+        """按优先级从低到高返回 Skill 搜索根目录，同名时后者覆盖前者。"""
+        roots: list[tuple[str, Path]] = []
+        seen: set[Path] = set()
+
+        def _append(source: str, path: Path) -> None:
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                roots.append((source, resolved))
+
+        for extra in self.extra_user_roots:
+            _append("user", extra)
+        _append("user", self.user_root)
+
         work = self._workspace(workspace)
-        project = work / ".agents" / "skills"
-        # 项目目录或其父级若为指向工作区外的链接，整个目录都不参与发现。
-        try:
-            project_root = project.resolve()
-        except (OSError, RuntimeError):
-            return [("user", self.user_root)]
-        if not project_root.is_relative_to(work):
-            return [("user", self.user_root)]
-        return [("user", self.user_root), ("project", project_root)]
+        for dirname in (".agent", ".agents"):
+            project = work / dirname / "skills"
+            # 项目目录或其父级若为指向工作区外的链接，整个目录都不参与发现。
+            try:
+                project_root = project.resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not project_root.is_relative_to(work):
+                continue
+            _append("project", project_root)
+        return roots
 
     @staticmethod
     def _skill_path(root: Path, name: str) -> Path | None:
@@ -268,7 +294,16 @@ def skill_tools(
     async def list_skills(
         runtime: ToolRuntime[Any], query: str = "", offset: int = 0, limit: int = 10
     ) -> dict[str, Any]:
-        """搜索当前工作区可用的 Skill 名称与描述，支持分页。"""
+        """分页搜索当前工作区可用的 Skill 名称与描述。
+
+        参数：
+            query: 可选的关键词过滤（不区分大小写，匹配名称和描述）。
+            offset: 起始偏移（须 >= 0）。
+            limit: 每页数量（1..10，默认 10）。
+
+        返回：
+            包含 total、offset 和 skills 列表的字典。
+        """
         if offset < 0 or not 1 <= limit <= 10:
             raise ValueError("offset 必须非负，limit 必须在 1 到 10 之间")
         catalog = await asyncio.to_thread(registry.list, runtime.context.workspace)
@@ -293,7 +328,14 @@ def skill_tools(
 
     @tool
     async def load_skill(name: str, runtime: ToolRuntime[Any]) -> Command[Any]:
-        """按名称激活一个 Skill。需要该方法时先加载，再按其指引完成任务。"""
+        """按名称激活一个 Skill，将其指令加入当前会话线程。
+
+        参数：
+            name: 由 list_skills 返回的 Skill 名称。
+
+        返回：
+            写入 active_skills 的图状态更新。
+        """
         activation = await asyncio.to_thread(registry.activate, name, runtime.context.workspace)
         state = runtime.state if isinstance(runtime.state, Mapping) else {}
         current = state.get("active_skills", {})
@@ -318,7 +360,15 @@ def skill_tools(
     async def read_skill_resource(
         name: str, path: str, runtime: ToolRuntime[Any]
     ) -> dict[str, str]:
-        """按需读取 Skill 目录内的文本参考文件，不执行脚本。"""
+        """按需读取已激活 Skill 目录内的文本参考文件（不执行脚本）。
+
+        参数：
+            name: 已激活的 Skill 名称。
+            path: Skill 目录内的相对文件路径。
+
+        返回：
+            包含 skill、path 和受控预览 content 的字典。
+        """
         state = runtime.state if isinstance(runtime.state, Mapping) else {}
         active = state.get("active_skills", {})
         if not isinstance(active, Mapping) or name not in active:
@@ -335,7 +385,7 @@ def skill_tools(
             ),
         }
 
-    return [list_skills, load_skill, read_skill_resource]
+    return [annotate_tool(item) for item in (list_skills, load_skill, read_skill_resource)]
 
 
 class SkillsMiddleware(AgentMiddleware):

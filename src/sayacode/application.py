@@ -64,6 +64,7 @@ from .tasks import manager as task_manager_ops
 from .tasks.records import SettlementNoticeStatus
 from .tasks.tools import child_tools, parent_tools
 from .tools import build_tools
+from .tools.shell import close_background_commands
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +145,11 @@ class SayacodeApp:
         self.mcp = MCPRegistry(self.workspace, self.config, self._save_config, self._handles.clear)
         self._mcp_loaded = False
         self._mcp_load_lock = asyncio.Lock()
-        self.skills = SkillRegistry(paths.home / "skills", self.workspace)
+        self.skills = SkillRegistry(
+            paths.home / "skills",
+            self.workspace,
+            extra_user_roots=paths.global_skill_roots,
+        )
         self.memory = MemoryService(self)
         self._notifications: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.events = EventProjector()
@@ -322,6 +327,7 @@ class SayacodeApp:
                 watcher.cancel()
             if watchers:
                 await asyncio.gather(*watchers, return_exceptions=True)
+            await close_background_commands(workspace=self.workspace)
             await self.mcp.close()
             if self._owns_runtime:
                 await self.runtime.close()
@@ -530,11 +536,14 @@ class SayacodeApp:
         budget = skill_budget_bytes(profile) if profile is not None else 16 * 1024
         items.extend(skill_tools(self.skills, max_active_bytes=budget))
         if self.config.memory.enabled:
-            available_memory_tools = memory_tools(self)
-            if context.memory_use_enabled:
-                items.append(available_memory_tools[0])
-            if context.memory_learning_mode == "explicit":
-                items.append(available_memory_tools[1])
+            available_memory_tools = {item.name: item for item in memory_tools(self)}
+            if context.memory_use_enabled and "search_memory" in available_memory_tools:
+                items.append(available_memory_tools["search_memory"])
+            if (
+                context.memory_learning_mode == "explicit"
+                and "propose_memory" in available_memory_tools
+            ):
+                items.append(available_memory_tools["propose_memory"])
         if include_team_tools and self.team_enabled:
             items.extend(parent_tools(self))
         elif context.task_id is not None:

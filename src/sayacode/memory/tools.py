@@ -10,6 +10,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool
 
+from ..tools.metadata import annotate_tool
 from .privacy import contains_secret
 from .records import MemoryScope, MemorySource
 
@@ -45,7 +46,20 @@ def memory_tools(app: SayacodeApp) -> list[BaseTool]:
         limit: int = 8,
         text_offset: int = 0,
     ) -> dict[str, Any]:
-        """检索当前用户和项目的长期记忆；用 memory_id 和 text_offset 分段查看详情。"""
+        """检索当前用户和项目的长期记忆（只读）。
+
+        记忆写入途径：显式学习档（explicit）通过 propose_memory 提交候选，
+        自动学习档（auto）在后台异步抽取。
+
+        参数：
+            query: 检索关键词（留空则列出近期记忆）。
+            memory_id: 指定单条记忆 ID 查看详情（配合 text_offset 分段读取）。
+            limit: 请求返回条数（1..50；列表模式内部上限为 20）。
+            text_offset: 分段读取单条记忆正文时的字符偏移。
+
+        返回：
+            成功时返回 ok=True 及结果/详情；失败时返回 ok=False 及错误信息。
+        """
         context = runtime.context
         if (
             not app.config.memory.enabled
@@ -140,7 +154,20 @@ def memory_tools(app: SayacodeApp) -> list[BaseTool]:
         runtime: ToolRuntime[Any],
         scope: str = "project",
     ) -> dict[str, Any]:
-        """引用当前用户原话提出长期记忆候选；仅显式学习档可调用。"""
+        """引用当前用户轮次原话，提出长期记忆候选。
+
+        仅在记忆学习模式为 explicit 时注册。若内容含疑似凭据或引用不在当前
+        HumanMessage 中，将被拒绝。
+
+        参数：
+            subject: 简短的可复用主题标题。
+            text: 需要保留的简洁结论正文。
+            evidence_quote: 当前用户消息中支持该记忆的原话片段。
+            scope: 'project'（默认）或 'user'。
+
+        返回：
+            包含 accepted 布尔值以及候选元数据或拒绝原因的字典。
+        """
         context = runtime.context
         if not app.config.memory.enabled or context.memory_learning_mode != "explicit":
             return {"accepted": False, "reason": "当前会话未启用记忆学习"}
@@ -209,7 +236,7 @@ def memory_tools(app: SayacodeApp) -> list[BaseTool]:
             subject=subject, text=text, scope=scope, source=source
         )
 
-    return [search_memory, propose_memory]
+    return [annotate_tool(search_memory), annotate_tool(propose_memory)]
 
 
 __all__ = ["memory_tools"]

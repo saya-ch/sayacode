@@ -10,6 +10,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
+from .tools.shell import runtime_shell_info
+
 AgentRole = Literal["main", "builder", "planner", "reviewer"]
 
 LANGUAGES = {"auto", "zh", "en"}
@@ -133,6 +135,7 @@ def build_system_prompt(
         "en": "Respond in English unless the user explicitly requests another language.",
         "auto": "Use the user's language unless the user explicitly requests another language.",
     }[prefs.language]
+    os_name, shell_desc = runtime_shell_info()
     sections = [
         "You are SAYACODE, a coding agent operating on a real local workspace.",
         _section(
@@ -140,6 +143,7 @@ def build_system_prompt(
             [
                 f"Workspace: {workspace}",
                 f"Role: {role}",
+                f"Environment: {os_name} | Shell: {shell_desc}",
                 "Tool availability and approvals are enforced by the runtime; never assume unavailable permissions.",
             ],
         ),

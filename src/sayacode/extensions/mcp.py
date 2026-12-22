@@ -22,30 +22,53 @@ from langchain_core.tools import BaseTool
 from ..config import Config
 
 
-def namespace_mcp_tools(tools: list[BaseTool]) -> list[BaseTool]:
-    """为远端工具加统一前缀并保留原始信息。
+def _bounded_mcp_name(raw_name: str, *, salt: str | None = None) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", raw_name)
+    if salt is not None:
+        digest = hashlib.sha256(salt.encode("utf-8")).hexdigest()[:12]
+        return f"mcp__{safe[:46]}_{digest}"
+    if safe != raw_name or len(safe) > 59:
+        digest = hashlib.sha256(raw_name.encode("utf-8")).hexdigest()[:12]
+        return f"mcp__{safe[:46]}_{digest}"
+    return f"mcp__{safe}"
 
-    参数为适配器返回的工具列表。返回改名后的新列表。
-    分三步处理。先清洗非法字符，再对过长或改动过的名字加哈希后缀。
-    最后写入来源标记并检查重名，重名直接抛错。
-    约束是不修改原对象，返回均为拷贝。
-    坑点是不同原名可能收敛到同一名字，需靠抛错发现。"""
+
+def namespace_mcp_tools(tools: list[BaseTool]) -> list[BaseTool]:
+    """为远端 MCP 工具添加 ``mcp__`` 前缀，并在重名时安全消歧。
+
+    无冲突时保持 ``mcp__<工具名>``（总长 <= 64 字符）；多个服务暴露同名工具时，
+    基于服务名或索引追加确定性哈希后缀，避免单个冲突导致重载失败清空全部工具。
+    """
     result = []
     names: set[str] = set()
-    for item in tools:
+    for index, item in enumerate(tools):
         original = item.name
-        safe = re.sub(r"[^A-Za-z0-9_-]", "_", original)
-        if safe != original or len(safe) > 59:
-            safe = safe[:46] + "_" + hashlib.sha256(original.encode()).hexdigest()[:12]
-        name = f"mcp__{safe}"
+        metadata = dict(item.metadata or {})
+        server = str(
+            metadata.get("mcp_server")
+            or metadata.get("server_name")
+            or metadata.get("server")
+            or ""
+        )
+        name = _bounded_mcp_name(original)
         if name in names:
-            raise ValueError(f"Duplicate MCP tool name: {original}")
+            hint = f"{server}:{original}" if server else f"{index}:{original}"
+            if server:
+                safe_server = re.sub(r"[^A-Za-z0-9_-]", "_", server)
+                name = _bounded_mcp_name(f"{safe_server}__{original}", salt=hint)
+            else:
+                name = _bounded_mcp_name(original, salt=hint)
+            attempt = index + 1
+            while name in names:
+                name = _bounded_mcp_name(original, salt=f"{hint}:{attempt}")
+                attempt += 1
         names.add(name)
-        metadata = {
-            **(item.metadata or {}),
-            "sayacode_origin": "mcp",
-            "mcp_original_name": original,
-        }
+        metadata.update(
+            {
+                "sayacode_origin": "mcp",
+                "mcp_original_name": original,
+            }
+        )
         result.append(item.model_copy(update={"name": name, "metadata": metadata}))
     return result
 
@@ -106,7 +129,10 @@ class MCPOutputMiddleware(AgentMiddleware):
 
             await asyncio.to_thread(write)
             preview = encoded[: self.limit].decode("utf-8", "ignore")
-            return f"{preview}\n[Full MCP output: {target}; {len(encoded)} bytes]"
+            return (
+                f"{preview}\n[Full MCP output: {target.name} ({target}); {len(encoded)} bytes; "
+                f'use read_output_file(path="{target.name}")]'
+            )
         if isinstance(value, list):
             return [await self._spill_value(item) for item in value]
         if isinstance(value, dict):

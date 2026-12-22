@@ -119,16 +119,24 @@ def _output_failed(output: Any) -> bool:
         # Python repr（`{'exit_code': 1}`，实测 ToolMessage(content={...}) 走这条）
         # 与 JSON（`{"exit_code": 1}`）。两种都要能解析。
         stripped = content.strip()
-        if stripped.startswith("{") and ("exit_code" in stripped or "timed_out" in stripped):
+        if stripped.startswith("{") and any(
+            marker in stripped for marker in ("exit_code", "timed_out", "ok", "accepted")
+        ):
             parsed = _parse_mapping(stripped)
             if isinstance(parsed, dict):
                 return _output_failed(parsed)
         return False
     if isinstance(content, dict):
+        if content.get("status") == "stopped":
+            return False
         exit_code = content.get("exit_code")
         if isinstance(exit_code, int) and exit_code != 0:
             return True
-        return bool(content.get("timed_out"))
+        if content.get("timed_out"):
+            return True
+        if content.get("ok") is False or content.get("accepted") is False:
+            return True
+        return False
     if isinstance(content, list):
         return any(_output_failed(item) for item in content)
     return False
