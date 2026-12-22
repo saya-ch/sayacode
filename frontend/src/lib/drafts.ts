@@ -49,6 +49,7 @@ export interface DraftStore {
   clear: (workspaceId: string, threadId: string, options?: DraftStoreOptions) => void;
   clearWorkspace: (workspaceId: string, options?: DraftStoreOptions) => void;
   clearAll: (options?: DraftStoreOptions) => void;
+  onCleared: (listener: () => void) => () => void;
 }
 
 export function draftKey(workspaceId: string, threadId: string): string {
@@ -143,6 +144,7 @@ function writeToStorage(storage: Storage | null, key: string, record: DraftRecor
 export function createDraftStore(): DraftStore {
   const memory = new Map<string, MemoryDraftEntry>();
   const versions = new Map<string, number>();
+  const clearedListeners = new Set<() => void>();
 
   function getMode(preferenceStorage?: Storage | null): DraftStorageMode {
     const store =
@@ -248,38 +250,87 @@ export function createDraftStore(): DraftStore {
     return true;
   }
 
-  function clearWorkspace(workspaceId: string, options?: DraftStoreOptions): void {
-    const prefix = workspaceDraftPrefix(workspaceId);
+  function markTombstone(key: string, storage: Storage | null): void {
+    const existing = storage ? readFromStorage(storage, key).record : null;
+    const prevMem = memory.get(key);
+    const nextVersion =
+      Math.max(versions.get(key) ?? 0, existing?.version ?? 0, prevMem?.version ?? 0) + 1;
+    versions.set(key, nextVersion);
+    memory.set(key, { text: "", version: nextVersion, updatedAt: Date.now(), deleted: true });
+  }
+
+  function clearKeysWithTombstone(storage: Storage | null, prefix: string): void {
+    const seen = new Set<string>();
     for (const key of [...memory.keys()]) {
-      if (key.startsWith(prefix)) memory.delete(key);
+      if (key.startsWith(prefix)) seen.add(key);
     }
-    const storage = resolveStorage(options);
-    if (!storage) return;
-    try {
-      for (const key of collectKeysWithPrefix(storage, prefix)) {
-        storage.removeItem(key);
+    if (storage) {
+      try {
+        for (const key of collectKeysWithPrefix(storage, prefix)) {
+          seen.add(key);
+        }
+      } catch {
+        // 无法枚举时，仍清理/标记已知内存键。
       }
-    } catch {
-      // 存储不可用时已清理内存副本。
+    }
+    for (const key of seen) {
+      if (storage && removeFromStorage(storage, key)) {
+        memory.delete(key);
+      } else {
+        markTombstone(key, storage);
+      }
     }
   }
 
+  function clearWorkspace(workspaceId: string, options?: DraftStoreOptions): void {
+    const prefix = workspaceDraftPrefix(workspaceId);
+    clearKeysWithTombstone(resolveStorage(options), prefix);
+  }
+
   function clearAll(options?: DraftStoreOptions): void {
-    memory.clear();
     const targets: (Storage | null)[] =
       options && "storage" in options && options.storage !== undefined
         ? [options.storage]
         : [resolveBrowserStorage("session"), resolveBrowserStorage("local")];
-    for (const storage of targets) {
-      if (!storage) continue;
-      try {
-        for (const key of collectKeysWithPrefix(storage, DRAFT_PREFIX)) {
-          storage.removeItem(key);
+    if (targets.length === 0) {
+      for (const key of [...memory.keys()]) {
+        markTombstone(key, null);
+      }
+    } else {
+      const seen = new Set<string>([...memory.keys()]);
+      for (const storage of targets) {
+        if (!storage) continue;
+        try {
+          for (const key of collectKeysWithPrefix(storage, DRAFT_PREFIX)) {
+            seen.add(key);
+          }
+        } catch {
+          // 忽略受限存储枚举异常。
         }
-      } catch {
-        // 忽略受限存储异常。
+      }
+      for (const key of seen) {
+        let allRemoved = true;
+        for (const storage of targets) {
+          if (storage && !removeFromStorage(storage, key)) {
+            allRemoved = false;
+            markTombstone(key, storage);
+          }
+        }
+        if (allRemoved) {
+          memory.delete(key);
+        }
       }
     }
+    for (const listener of clearedListeners) {
+      listener();
+    }
+  }
+
+  function onCleared(listener: () => void): () => void {
+    clearedListeners.add(listener);
+    return () => {
+      clearedListeners.delete(listener);
+    };
   }
 
   function setMode(nextMode: DraftStorageMode, options?: DraftStoreOptions): SetModeResult {
@@ -310,6 +361,7 @@ export function createDraftStore(): DraftStore {
     let migrated = 0;
     let failed = 0;
     const toRemoveFromSource: string[] = [];
+    const writtenNewKeys: string[] = [];
 
     if (prevStorage && nextStorage) {
       for (const key of keys) {
@@ -335,6 +387,7 @@ export function createDraftStore(): DraftStore {
           migrated += 1;
           continue;
         }
+        const hadPrevDest = destExisting.ok && destExisting.record !== null;
         const wrote = writeToStorage(nextStorage, key, parsed);
         if (!wrote) {
           failed += 1;
@@ -350,6 +403,7 @@ export function createDraftStore(): DraftStore {
           failed += 1;
           continue;
         }
+        if (!hadPrevDest) writtenNewKeys.push(key);
         toRemoveFromSource.push(key);
         migrated += 1;
       }
@@ -357,6 +411,11 @@ export function createDraftStore(): DraftStore {
 
     // Only switch mode and remove source keys after every draft is written & verified in destination.
     if (failed > 0) {
+      if (nextStorage) {
+        for (const key of writtenNewKeys) {
+          removeFromStorage(nextStorage, key);
+        }
+      }
       return { ok: false, mode: prevMode, migrated, failed };
     }
 
@@ -364,6 +423,11 @@ export function createDraftStore(): DraftStore {
       try {
         prefStore.setItem(DRAFT_MODE_KEY, nextMode);
       } catch {
+        if (nextStorage) {
+          for (const key of writtenNewKeys) {
+            removeFromStorage(nextStorage, key);
+          }
+        }
         return { ok: false, mode: prevMode, migrated, failed: 1 };
       }
     }
@@ -386,6 +450,7 @@ export function createDraftStore(): DraftStore {
     clear,
     clearWorkspace,
     clearAll,
+    onCleared,
   };
 }
 
@@ -399,3 +464,4 @@ export const clearDraftIfVersion = defaultStore.clearIfVersion;
 export const clearDraft = defaultStore.clear;
 export const clearWorkspaceDrafts = defaultStore.clearWorkspace;
 export const clearAllDrafts = defaultStore.clearAll;
+export const onDraftsCleared = defaultStore.onCleared;

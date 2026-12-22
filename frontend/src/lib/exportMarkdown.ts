@@ -32,6 +32,26 @@ const KV_SECRET_PATTERN =
 const UNQUOTED_TOKEN_KV_PATTERN =
   /(\btoken\s*[:=]\s*)(["'][A-Za-z0-9._~+/=-]{12,}["']|(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{12,})/gi;
 
+const TS_TYPE_KEYWORDS = new Set([
+  "string",
+  "number",
+  "boolean",
+  "unknown",
+  "any",
+  "never",
+  "null",
+  "undefined",
+  "void",
+  "object",
+  "record",
+  "symbol",
+  "bigint",
+]);
+
+function isAlreadyRedactedValue(value: string): boolean {
+  return value === "[REDACTED]" || value === '"[REDACTED]"' || value === "'[REDACTED]'";
+}
+
 export function redactSecrets(text: string): { text: string; redacted: boolean } {
   let result = text;
   let redacted = false;
@@ -39,24 +59,36 @@ export function redactSecrets(text: string): { text: string; redacted: boolean }
   const replaceWith = (pattern: RegExp, replacer: (...args: string[]) => string) => {
     pattern.lastIndex = 0;
     result = result.replace(pattern, (...args) => {
-      redacted = true;
-      return replacer(...(args as string[]));
+      const original = args[0] as string;
+      const replacement = replacer(...(args as string[]));
+      if (replacement !== original) {
+        redacted = true;
+      }
+      return replacement;
     });
   };
 
-  replaceWith(URL_TOKEN_PATTERN, (_match, prefix) => `${prefix}[REDACTED]`);
+  replaceWith(URL_TOKEN_PATTERN, (match, prefix, value) =>
+    isAlreadyRedactedValue(value) ? match : `${prefix}[REDACTED]`,
+  );
   replaceWith(BEARER_PATTERN, () => "Bearer [REDACTED]");
   replaceWith(SK_PATTERN, () => "sk-[REDACTED]");
-  replaceWith(KV_SECRET_PATTERN, (_match, prefix, value) => {
-    if (value === "[REDACTED]" || value === '"[REDACTED]"' || value === "'[REDACTED]'") {
-      redacted = false;
-      return _match;
+  replaceWith(KV_SECRET_PATTERN, (match, prefix, value) => {
+    if (isAlreadyRedactedValue(value)) return match;
+    if (
+      prefix.includes(":") &&
+      !value.startsWith('"') &&
+      !value.startsWith("'") &&
+      TS_TYPE_KEYWORDS.has(value.toLowerCase())
+    ) {
+      return match;
     }
     if (value.startsWith('"') && value.endsWith('"')) return `${prefix}"[REDACTED]"`;
     if (value.startsWith("'") && value.endsWith("'")) return `${prefix}'[REDACTED]'`;
     return `${prefix}[REDACTED]`;
   });
-  replaceWith(UNQUOTED_TOKEN_KV_PATTERN, (_match, prefix, value) => {
+  replaceWith(UNQUOTED_TOKEN_KV_PATTERN, (match, prefix, value) => {
+    if (isAlreadyRedactedValue(value)) return match;
     if (value.startsWith('"') && value.endsWith('"')) return `${prefix}"[REDACTED]"`;
     if (value.startsWith("'") && value.endsWith("'")) return `${prefix}'[REDACTED]'`;
     return `${prefix}[REDACTED]`;

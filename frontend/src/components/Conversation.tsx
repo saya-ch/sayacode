@@ -40,7 +40,7 @@ import {
   searchCommands,
   type ResolvedCommand,
 } from "../lib/commands";
-import { clearDraftIfVersion, readDraft, saveDraft } from "../lib/drafts";
+import { clearDraftIfVersion, onDraftsCleared, readDraft, saveDraft } from "../lib/drafts";
 import { buildThreadMarkdownExport, downloadMarkdownFile } from "../lib/exportMarkdown";
 import { descendantTasks } from "../lib/tasks";
 import { projectActivity } from "../state/activity";
@@ -383,8 +383,10 @@ export function Conversation({
   const [exportIncludeTools, setExportIncludeTools] = useState(false);
   const [exportIncludeSummary, setExportIncludeSummary] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [draftMemoryOnly, setDraftMemoryOnly] = useState(false);
+  const draftsRef = useRef<Record<string, string>>({});
+  const [memoryOnlyKeys, setMemoryOnlyKeys] = useState<Record<string, boolean>>({});
   const draftVersions = useRef<Record<string, number>>({});
+  draftsRef.current = drafts;
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [attachmentsByThread, setAttachmentsByThread] = useState<Record<string, Attachment[]>>({});
@@ -406,6 +408,7 @@ export function Conversation({
   const draftMapKey = threadId ? `${workspaceId ?? ""}::${threadId}` : "";
   const submitting = threadId ? Boolean(submittingByThread[threadId]) : false;
   const draft = draftMapKey ? (drafts[draftMapKey] ?? "") : "";
+  const draftMemoryOnly = draftMapKey ? Boolean(memoryOnlyKeys[draftMapKey]) : false;
   const attachments = threadId ? (attachmentsByThread[threadId] ?? []) : [];
   const uploading = threadId ? (uploadsByThread[threadId] ?? 0) > 0 : false;
   const hasModel = Boolean(state.snapshot?.effective_model || state.settings?.active_profile);
@@ -442,16 +445,27 @@ export function Conversation({
     [parsedSlash, slashCommands, t],
   );
 
+  // Sync React draft state when drafts are cleared from Settings -> Appearance.
+  useEffect(() => {
+    return onDraftsCleared(() => {
+      draftsRef.current = {};
+      draftVersions.current = {};
+      setDrafts({});
+      setMemoryOnlyKeys({});
+    });
+  }, []);
+
   // Hydrate persisted draft when switching workspace/thread
   useEffect(() => {
     if (!threadId || !workspaceId || !draftMapKey) return;
-    setDrafts((current) => {
-      if (Object.hasOwn(current, draftMapKey)) return current;
-      const saved = readDraft(workspaceId, threadId);
-      if (!saved) return current;
-      draftVersions.current[draftMapKey] = saved.version;
-      return { ...current, [draftMapKey]: saved.text };
-    });
+    if (Object.hasOwn(draftsRef.current, draftMapKey)) return;
+    const saved = readDraft(workspaceId, threadId);
+    if (!saved) return;
+    draftVersions.current[draftMapKey] = saved.version;
+    draftsRef.current = { ...draftsRef.current, [draftMapKey]: saved.text };
+    setDrafts((current) =>
+      Object.hasOwn(current, draftMapKey) ? current : { ...current, [draftMapKey]: saved.text },
+    );
   }, [workspaceId, threadId, draftMapKey]);
 
   // Reset slash dismissal when thread switches or input stops being a slash command
@@ -515,45 +529,46 @@ export function Conversation({
     lastPromptSeq.current = promptInsert.seq;
     const area = composer.current;
     const template = promptInsert.text;
-    let nextCursor: number | null = null;
+    const existing =
+      draftsRef.current[draftMapKey] ??
+      (workspaceId ? (readDraft(workspaceId, threadId)?.text ?? "") : "");
+    let next: string;
+    let nextCursor: number;
+    if (
+      area &&
+      document.activeElement === area &&
+      typeof area.selectionStart === "number" &&
+      typeof area.selectionEnd === "number"
+    ) {
+      const start = area.selectionStart;
+      const end = area.selectionEnd;
+      const before = existing.slice(0, start);
+      const after = existing.slice(end);
+      const sepBefore = before.length > 0 && !/\s$/.test(before) ? "\n\n" : "";
+      const sepAfter = after.length > 0 && !/^\s/.test(after) ? "\n\n" : "";
+      next = `${before}${sepBefore}${template}${sepAfter}${after}`;
+      nextCursor = before.length + sepBefore.length + template.length;
+    } else {
+      next = existing.trim() ? `${existing.trimEnd()}\n\n${template}` : template;
+      nextCursor = next.length;
+    }
     retryIds.current.delete(threadId);
-    setDrafts((current) => {
-      const existing =
-        current[draftMapKey] ?? (workspaceId ? (readDraft(workspaceId, threadId)?.text ?? "") : "");
-      let next: string;
-      if (
-        area &&
-        document.activeElement === area &&
-        typeof area.selectionStart === "number" &&
-        typeof area.selectionEnd === "number"
-      ) {
-        const start = area.selectionStart;
-        const end = area.selectionEnd;
-        const before = existing.slice(0, start);
-        const after = existing.slice(end);
-        const sepBefore = before.length > 0 && !/\s$/.test(before) ? "\n\n" : "";
-        const sepAfter = after.length > 0 && !/^\s/.test(after) ? "\n\n" : "";
-        next = `${before}${sepBefore}${template}${sepAfter}${after}`;
-        nextCursor = before.length + sepBefore.length + template.length;
-      } else {
-        next = existing.trim() ? `${existing.trimEnd()}\n\n${template}` : template;
-        nextCursor = next.length;
-      }
-      if (workspaceId) {
-        const saved = saveDraft(workspaceId, threadId, next);
-        draftVersions.current[draftMapKey] = saved.version;
-        setDraftMemoryOnly(!saved.persisted && next !== "");
-      }
-      return { ...current, [draftMapKey]: next };
-    });
+    if (workspaceId) {
+      const saved = saveDraft(workspaceId, threadId, next);
+      draftVersions.current[draftMapKey] = saved.version;
+      const isMemOnly = !saved.persisted && next !== "";
+      setMemoryOnlyKeys((prev) =>
+        Boolean(prev[draftMapKey]) === isMemOnly ? prev : { ...prev, [draftMapKey]: isMemOnly },
+      );
+    }
+    draftsRef.current = { ...draftsRef.current, [draftMapKey]: next };
+    setDrafts((current) => ({ ...current, [draftMapKey]: next }));
     setSlashDismissedFor(null);
     window.requestAnimationFrame(() => {
       const el = composer.current;
       if (!el) return;
       el.focus();
-      if (nextCursor !== null) {
-        el.setSelectionRange(nextCursor, nextCursor);
-      }
+      el.setSelectionRange(nextCursor, nextCursor);
     });
   }, [promptInsert, threadId, workspaceId, draftMapKey]);
   const canSteerQueue =
@@ -590,6 +605,11 @@ export function Conversation({
     else if (canStopFamily) composerAction = "stop";
     else if (canResumeChild) composerAction = "resume-child";
   }
+  const activeSlashCommand =
+    slashMenuOpen && matchedSlashCommands.length > 0
+      ? matchedSlashCommands[Math.min(Math.max(slashIndex, 0), matchedSlashCommands.length - 1)]
+      : null;
+  const canExecuteActiveSlash = Boolean(activeSlashCommand && !activeSlashCommand.disabled);
   const canSend = Boolean(
     threadId && hasComposerContent && !state.busy && !submitting && !uploading && hasModel,
   );
@@ -605,8 +625,12 @@ export function Conversation({
     if (workspaceId) {
       const saved = saveDraft(workspaceId, threadId, value);
       draftVersions.current[draftMapKey] = saved.version;
-      setDraftMemoryOnly(!saved.persisted && value !== "");
+      const isMemOnly = !saved.persisted && value !== "";
+      setMemoryOnlyKeys((prev) =>
+        Boolean(prev[draftMapKey]) === isMemOnly ? prev : { ...prev, [draftMapKey]: isMemOnly },
+      );
     }
+    draftsRef.current = { ...draftsRef.current, [draftMapKey]: value };
     setDrafts((current) => ({ ...current, [draftMapKey]: value }));
   };
 
@@ -619,6 +643,12 @@ export function Conversation({
       updateDraft(next);
       setSlashDismissedFor(null);
       window.requestAnimationFrame(() => composer.current?.focus());
+      return;
+    }
+    if (command.requiresConfirm) {
+      // Keep the draft intact so cancelling the confirmation dialog never wipes user input.
+      setSlashDismissedFor(draft);
+      if (onExecuteCommand) onExecuteCommand(command);
       return;
     }
     // Clear the slash text without sending and delegate action to parent
@@ -645,31 +675,17 @@ export function Conversation({
       .split("\n")
       .map((line) => (line ? `> ${line}` : ">"))
       .join("\n");
-    retryIds.current.delete(threadId);
-    setDrafts((current) => {
-      const existing = current[draftMapKey] ?? "";
-      const next = existing.trim() ? `${existing.trimEnd()}\n\n${quoted}\n` : `${quoted}\n`;
-      if (workspaceId) {
-        const saved = saveDraft(workspaceId, threadId, next);
-        draftVersions.current[draftMapKey] = saved.version;
-      }
-      return { ...current, [draftMapKey]: next };
-    });
+    const existing = draftsRef.current[draftMapKey] ?? "";
+    const next = existing.trim() ? `${existing.trimEnd()}\n\n${quoted}\n` : `${quoted}\n`;
+    updateDraft(next);
     window.requestAnimationFrame(() => composer.current?.focus());
   };
 
   const reusePromptInDraft = (text: string) => {
     if (!threadId || !draftMapKey) return;
-    retryIds.current.delete(threadId);
-    setDrafts((current) => {
-      const existing = current[draftMapKey] ?? "";
-      const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
-      if (workspaceId) {
-        const saved = saveDraft(workspaceId, threadId, next);
-        draftVersions.current[draftMapKey] = saved.version;
-      }
-      return { ...current, [draftMapKey]: next };
-    });
+    const existing = draftsRef.current[draftMapKey] ?? "";
+    const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
+    updateDraft(next);
     window.requestAnimationFrame(() => composer.current?.focus());
   };
 
@@ -1270,7 +1286,7 @@ export function Conversation({
                 type="button"
                 className={`${shared.button} ${styles.sendButton}`}
                 onClick={submit}
-                disabled={!canSend}
+                disabled={!(canSend || canExecuteActiveSlash)}
                 aria-label={t("发送消息")}
                 title={running ? t("排队发送") : t("发送消息")}
               >

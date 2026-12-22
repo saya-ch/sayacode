@@ -5,8 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { translate } from "../i18n";
 import { matchesShortcut, resolveCommands, SHORTCUTS } from "../lib/commands";
-import { createDraftStore, DRAFT_MODE_KEY, readDraft, saveDraft } from "../lib/drafts";
-import { buildThreadMarkdownExport } from "../lib/exportMarkdown";
+import {
+  clearAllDrafts,
+  createDraftStore,
+  DRAFT_MODE_KEY,
+  draftKey,
+  readDraft,
+} from "../lib/drafts";
+import { buildThreadMarkdownExport, redactSecrets } from "../lib/exportMarkdown";
 import type { WorkspaceState } from "../state/useWorkspace";
 import { Conversation } from "./Conversation";
 import { Inspector } from "./Inspector";
@@ -344,6 +350,116 @@ describe("acceptance rework regressions (R1-R6 & appendix A-G)", () => {
     const palette = SHORTCUTS.find((item) => item.id === "palette")!;
     expect(matchesShortcut({ key: "P", ctrlKey: true, shiftKey: true }, palette.spec)).toBe(true);
     expect(matchesShortcut({ key: "p", ctrlKey: true, shiftKey: false }, palette.spec)).toBe(false);
-    expect(saveDraft("w", "t", "draft").persisted).toBe(true);
+  });
+
+  it("I. redactSecrets preserves redacted flag, ignores already redacted values, and skips TS types", () => {
+    const mixed = redactSecrets("http://127.0.0.1/#token=real_secret_123 api_key=[REDACTED]");
+    expect(mixed.redacted).toBe(true);
+    expect(mixed.text).toContain("#token=[REDACTED]");
+    expect(mixed.text).not.toContain("real_secret_123");
+
+    const already = redactSecrets("http://127.0.0.1/#token=[REDACTED] api_key=[REDACTED]");
+    expect(already.redacted).toBe(false);
+
+    const tsCode = redactSecrets("function f(secret: string, token: number) { return secret; }");
+    expect(tsCode.redacted).toBe(false);
+    expect(tsCode.text).toBe("function f(secret: string, token: number) { return secret; }");
+  });
+
+  it("J. clearAllDrafts clears live Conversation composer immediately", async () => {
+    const current = makeState();
+    await renderConversation(current);
+    await typeComposer("unsent-live-draft");
+    expect(readDraft("workspace", "session")?.text).toBe("unsent-live-draft");
+    await act(async () => clearAllDrafts());
+    const area = container.querySelector<HTMLTextAreaElement>("#agent-composer")!;
+    expect(area.value).toBe("");
+    expect(readDraft("workspace", "session")).toBeNull();
+  });
+
+  it("K. clearWorkspace and clearAll shadow stale storage with tombstones when removeItem throws", () => {
+    const helper = createDraftStore();
+    const map = new Map<string, string>([
+      [draftKey("w1", "t1"), JSON.stringify({ text: "stale1", version: 2, updatedAt: 1 })],
+      [draftKey("w2", "t2"), JSON.stringify({ text: "stale2", version: 3, updatedAt: 1 })],
+    ]);
+    const readonlyStorage = {
+      get length() {
+        return map.size;
+      },
+      key: (i: number) => [...map.keys()][i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: () => {
+        throw new Error("readonly");
+      },
+      removeItem: () => {
+        throw new Error("readonly");
+      },
+      clear: () => {
+        throw new Error("readonly");
+      },
+    } as unknown as Storage;
+
+    helper.clearWorkspace("w1", { storage: readonlyStorage });
+    expect(helper.read("w1", "t1", { storage: readonlyStorage })).toBeNull();
+    expect(helper.read("w2", "t2", { storage: readonlyStorage })?.text).toBe("stale2");
+
+    helper.clearAll({ storage: readonlyStorage });
+    expect(helper.read("w2", "t2", { storage: readonlyStorage })).toBeNull();
+  });
+
+  it("L. setMode rolls back newly written destination keys on partial migration failure", () => {
+    const helper = createDraftStore();
+    helper.save("w1", "a", "first");
+    helper.save("w1", "b", "second");
+    const original = Storage.prototype.setItem;
+    const keyB = draftKey("w1", "b");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (this === window.localStorage && key === keyB) throw new Error("quota");
+      original.call(this, key, value);
+    });
+    const res = helper.setMode("local");
+    expect(res.ok).toBe(false);
+    expect(res.mode).toBe("session");
+    expect(localStorage.getItem(draftKey("w1", "a"))).toBeNull();
+    expect(sessionStorage.getItem(draftKey("w1", "a"))).toBeTruthy();
+    expect(sessionStorage.getItem(keyB)).toBeTruthy();
+  });
+
+  it("M. slash command requiring confirm preserves draft until confirmed", async () => {
+    const onExecuteCommand = vi.fn();
+    const current = makeState();
+    await renderConversation(current, { onExecuteCommand });
+    await typeComposer("/compact");
+    const area = container.querySelector<HTMLTextAreaElement>("#agent-composer")!;
+    await act(async () => {
+      area.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onExecuteCommand).toHaveBeenCalledTimes(1);
+    expect(area.value).toBe("/compact");
+    expect(current.send).not.toHaveBeenCalled();
+  });
+
+  it("N. no-model state still allows clicking Send to run non-model slash command", async () => {
+    const onExecuteCommand = vi.fn();
+    const noModel = makeState("idle", {
+      settings: { active_profile: null },
+      snapshot: makeSnapshot("idle", { effective_model: null }),
+    });
+    await renderConversation(noModel, { onExecuteCommand });
+    await typeComposer("/settings");
+    const sendBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (item) => item.getAttribute("aria-label") === "发送消息",
+    )!;
+    expect(sendBtn.disabled).toBe(false);
+    await act(async () => sendBtn.click());
+    expect(onExecuteCommand).toHaveBeenCalledTimes(1);
+    expect(noModel.send).not.toHaveBeenCalled();
   });
 });
