@@ -4,7 +4,10 @@ import { recoverPreloadFailure } from "./api/preloadRecovery";
 import { App } from "./App";
 import { resolveLanguage, translate } from "./i18n";
 import { RecoveryScreen } from "./components/RecoveryScreen";
+import { applyAppearance, loadAppearance } from "./lib/preferences";
 import "./styles/tokens.css";
+
+applyAppearance(loadAppearance());
 
 const root = createRoot(document.getElementById("root")!);
 

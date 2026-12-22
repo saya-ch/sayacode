@@ -1,0 +1,202 @@
+.codeBlock {
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 10px;
+  background: var(--code-header-bg);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.language {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  text-transform: lowercase;
+}
+
+.lineCount {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.degradedBadge {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.actionButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.actionButton:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.actionButton[aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--text);
+}
+
+.actionError {
+  color: var(--danger);
+}
+
+.scrollArea {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.pre {
+  margin: 0 !important;
+  padding: 12px 14px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--code-text) !important;
+  font: 12px/1.65 var(--mono) !important;
+  white-space: pre !important;
+  tab-size: 2;
+}
+
+.preWrapped {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.code {
+  display: block;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  color: inherit !important;
+  font: inherit !important;
+}
+
+.tokComment {
+  color: var(--tok-comment);
+  font-style: italic;
+}
+
+.tokKeyword {
+  color: var(--tok-keyword);
+  font-weight: 500;
+}
+
+.tokString {
+  color: var(--tok-string);
+}
+
+.tokNumber {
+  color: var(--tok-number);
+}
+
+.tokFunction {
+  color: var(--tok-function);
+}
+
+.diffAdd {
+  display: inline-block;
+  width: 100%;
+  background: var(--diff-add-bg);
+  color: var(--diff-add-ink);
+}
+
+.diffDel {
+  display: inline-block;
+  width: 100%;
+  background: var(--diff-del-bg);
+  color: var(--diff-del-ink);
+}
+
+.diffHunk {
+  display: inline-block;
+  width: 100%;
+  background: var(--diff-hunk-bg);
+  color: var(--diff-hunk-ink);
+}
+
+.expandFooter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--code-header-bg);
+  color: var(--text-muted);
+  font-size: 12px;
+  gap: 5px;
+}
+
+.expandFooter:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.copyFallback {
+  padding: 8px 10px;
+  border-top: 1px solid var(--danger-border);
+  background: var(--danger-surface);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.copyFallback textarea {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface-main);
+  color: var(--text);
+  font: 11px/1.45 var(--mono);
+  resize: vertical;
+}

@@ -266,7 +266,7 @@
 .approvalCard code {
   padding: 5px 7px;
   color: var(--text);
-  background: #f4ecd9;
+  background: var(--surface-elevated);
   border-radius: 5px;
   font: 12px var(--mono);
   overflow-wrap: anywhere;
@@ -330,6 +330,12 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: 12px/1.55 var(--mono);
+}
+.deliveryCaveat {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.5;
 }
 .confirmRow {
   padding: 10px;

@@ -4,21 +4,26 @@
   min-height: 0;
   height: 100%;
 }
-.filters {
+.toolbar {
   display: flex;
-  gap: 5px;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px clamp(16px, 3vw, 40px);
-  overflow-x: auto;
   border-bottom: 1px solid var(--border);
   background: var(--surface-panel);
 }
+.filters {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+}
 .filters button {
   flex: none;
-  min-height: 35px;
+  min-height: 32px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 11px;
+  gap: 6px;
+  padding: 4px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
@@ -34,9 +39,91 @@
   border-color: var(--border-strong);
   font-weight: 700;
 }
+.filters button.failedFilter {
+  color: var(--danger);
+}
 .filters button span {
   color: var(--text-faint);
   font: 11px var(--mono);
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.searchBox {
+  flex: 1 1 200px;
+  max-width: 340px;
+  min-width: 160px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-main);
+  color: var(--text-faint);
+}
+.searchBox:focus-within {
+  border-color: var(--border-strong);
+}
+.searchBox input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.searchBox input::placeholder {
+  color: var(--text-faint);
+}
+.clearSearch {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+}
+.clearSearch:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.matchCount {
+  color: var(--text-faint);
+  font: 11px var(--mono);
+  white-space: nowrap;
+}
+.actionButton,
+.followButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-main);
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.actionButton:hover:not(:disabled),
+.followButton:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.followButton {
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
 }
 .scroller {
   flex: 1;
@@ -57,21 +144,49 @@
   width: 100%;
 }
 .runHeading {
+  padding: 4px 0;
+}
+.runToggle {
+  width: 100%;
+  min-height: 36px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 11px;
-  min-height: 41px;
-  padding: 8px 4px;
+  gap: 8px 10px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-muted);
   font-size: 12px;
+  text-align: left;
 }
-.runHeading strong {
+.runToggle:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+.runToggle strong {
   color: var(--text);
   font-size: 13px;
 }
-.runHeading > span:nth-child(2) {
+.runTime {
   color: var(--text-faint);
   font: 11px var(--mono);
+}
+.runMetrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-faint);
+  font: 11px var(--mono);
+}
+.metricFailed {
+  color: var(--danger);
+  font-weight: 600;
+}
+.collapsedHint {
+  color: var(--text-muted);
 }
 .runStatus {
   margin-left: auto;
@@ -94,6 +209,10 @@
 }
 .row[data-status="paused"] {
   border-left-color: var(--warning);
+}
+.highlightedRow .rowHead {
+  border-color: var(--danger);
+  background: var(--danger-surface);
 }
 .rowHead {
   width: 100%;
@@ -174,6 +293,9 @@
   font: 11px var(--mono);
   text-align: right;
 }
+.unknownMetric {
+  font-style: italic;
+}
 .details {
   margin: 0 0 4px;
   padding: 9px 12px 11px;
@@ -184,22 +306,40 @@
 }
 .meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 6px 10px;
   color: var(--text-faint);
   font: 11px var(--mono);
 }
-.meta span:last-child {
+.metaType {
   margin-left: auto;
 }
 .detailSection {
   margin-top: 9px;
 }
-.detailSection strong {
-  display: block;
+.detailHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 5px;
+}
+.detailHeader strong {
   color: var(--text-muted);
   font-size: 11px;
+}
+.expandPayload {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-main);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.expandPayload:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 .detailSection pre {
   max-height: 300px;
@@ -233,5 +373,8 @@
   }
   .agentBadge {
     max-width: 70px;
+  }
+  .runMetrics {
+    display: none;
   }
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Braces,
@@ -15,18 +15,14 @@ import {
 } from "lucide-react";
 import type { Task } from "../api/types";
 import type { WorkspaceState } from "../state/useWorkspace";
-import {
-  agentColor,
-  readableJson,
-  relativeTime,
-  roleLabel,
-  shortId,
-  statusLabel,
-} from "../lib/format";
+import { agentColor, relativeTime, roleLabel, shortId, statusLabel } from "../lib/format";
+import { indexGitDiff } from "../lib/diffParser";
+import { usePreferences, type InspectorTabId } from "../lib/preferences";
 import shared from "../styles/shared.module.css";
 import styles from "./Inspector.module.css";
 import { useI18n } from "../i18n";
 import { descendantTasks } from "../lib/tasks";
+import { DiffViewer } from "./DiffViewer";
 
 const AgentGraph = lazy(() =>
   import("./AgentGraph").then((module) => ({ default: module.AgentGraph })),
@@ -400,21 +396,99 @@ function ApprovalsPanel({
   );
 }
 
+function taskSignature(task: Task | undefined): string {
+  if (!task) return "";
+  return `${task.status}|${task.delivery_state ?? ""}|${task.updated_at ?? ""}`;
+}
+
+function toInspectorTab(value: InspectorTabId): InspectorTab {
+  if (value === "approvals" || value === "changes") return value;
+  return "agents";
+}
+
 function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
   const { t } = useI18n();
   const [taskId, setTaskId] = useState<string | null>(null);
   const [diff, setDiff] = useState<unknown>(null);
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadedSignature, setLoadedSignature] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const requestIdRef = useRef(0);
+  const activeTaskIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+    };
+  }, []);
+
   const deliverables = descendantTasks(state.tasks, state.sessionId).filter(
     (task) => task.worktree_enabled && task.delivery_state !== "cleaned",
   );
   const chosen = deliverables.find((task) => task.id === taskId);
+  const currentSignature = taskSignature(chosen);
+  const diffDoc = useMemo(() => (diff == null ? null : indexGitDiff(diff)), [diff]);
+  const worktreeChanged =
+    diff != null && loadedSignature !== null && currentSignature !== loadedSignature;
+
   useEffect(() => {
+    activeTaskIdRef.current = taskId;
+    requestIdRef.current += 1;
     setDiff(null);
+    setLoadingDiff(false);
+    setLoadError(null);
+    setLoadedSignature(null);
     setConfirming(false);
     setCleaning(false);
-  }, [taskId]);
+  }, [taskId, state.sessionId]);
+
+  const loadDiff = useCallback(
+    (target: Task) => {
+      const requestedTaskId = target.id;
+      const requestedSignature = taskSignature(target);
+      const requestId = ++requestIdRef.current;
+      activeTaskIdRef.current = requestedTaskId;
+      setLoadingDiff(true);
+      setLoadError(null);
+      setConfirming(false);
+
+      void state
+        .taskAction(requestedTaskId, "diff")
+        .then((value) => {
+          if (!mountedRef.current) return;
+          if (requestIdRef.current !== requestId) return;
+          if (activeTaskIdRef.current !== requestedTaskId) return;
+          setDiff(value.diff ?? value);
+          setLoadedSignature(requestedSignature);
+          setLoadingDiff(false);
+        })
+        .catch((err: unknown) => {
+          if (!mountedRef.current) return;
+          if (requestIdRef.current !== requestId) return;
+          if (activeTaskIdRef.current !== requestedTaskId) return;
+          setDiff(null);
+          setLoadedSignature(null);
+          setLoadingDiff(false);
+          setLoadError(err instanceof Error ? err.message : t("加载差异失败，请重试。"));
+        });
+    },
+    [state, t],
+  );
+
+  const canApply =
+    chosen != null &&
+    chosen.delivery_state !== "applied" &&
+    !["pending", "running", "stopping"].includes(chosen.status) &&
+    !chosen.unconfirmed_effects;
+
+  const applyDisabled =
+    state.busy || loadingDiff || loadError != null || diff == null || !diffDoc || diffDoc.isEmpty;
+
   return (
     <div className={styles.panelScroll}>
       <div className={styles.sectionTitle}>
@@ -450,52 +524,70 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
           </div>
           <button
             className={shared.secondaryButton}
-            disabled={state.busy}
-            onClick={() => {
-              void state
-                .taskAction(chosen.id, "diff")
-                .then((value) => setDiff(value.diff ?? value))
-                .catch(() => {});
-            }}
+            disabled={state.busy || loadingDiff}
+            onClick={() => loadDiff(chosen)}
           >
             <Braces size={14} />
-            {t("查看差异")}
+            {diff != null ? t("重新加载差异") : t("查看差异")}
           </button>
-          {diff != null && <pre className={styles.diff}>{readableJson(diff, 30000, t)}</pre>}
-          {chosen.delivery_state !== "applied" &&
-            !["pending", "running", "stopping"].includes(chosen.status) &&
-            !chosen.unconfirmed_effects &&
-            (confirming ? (
-              <div className={styles.confirmRow}>
-                <p>{t("确定将这份差异应用到主工作区？发生冲突时不会部分应用。")}</p>
+          {(diff != null || loadingDiff || loadError != null) && (
+            <DiffViewer
+              diff={diff}
+              document={diffDoc ?? undefined}
+              title={chosen.title}
+              loading={loadingDiff}
+              error={loadError}
+              worktreeChanged={worktreeChanged}
+              onReload={() => loadDiff(chosen)}
+            />
+          )}
+          {canApply && (
+            <>
+              <p className={styles.deliveryCaveat}>
+                {t(
+                  "应用操作以整份交付补丁为单位执行；筛选或预览单个文件不会缩小应用范围。前端无法保证审阅后工作树未被外部修改。",
+                )}
+              </p>
+              {confirming ? (
+                <div className={styles.confirmRow}>
+                  <p>
+                    {t("确定应用全部变更到主工作区？发生冲突时不会部分应用。")}
+                    {worktreeChanged && ` ${t("检测到工作树已变化，建议先重新加载差异。")}`}
+                  </p>
+                  <button
+                    className={`${shared.ghostButton} ${shared.small}`}
+                    onClick={() => setConfirming(false)}
+                  >
+                    {t("取消")}
+                  </button>
+                  <button
+                    className={`${shared.button} ${shared.small}`}
+                    disabled={applyDisabled}
+                    onClick={() => {
+                      const targetId = chosen.id;
+                      void state
+                        .taskAction(targetId, "apply")
+                        .then(() => {
+                          if (!mountedRef.current || activeTaskIdRef.current !== targetId) return;
+                          setConfirming(false);
+                        })
+                        .catch(() => {});
+                    }}
+                  >
+                    {t("应用全部变更")}
+                  </button>
+                </div>
+              ) : (
                 <button
-                  className={`${shared.ghostButton} ${shared.small}`}
-                  onClick={() => setConfirming(false)}
+                  className={shared.button}
+                  disabled={applyDisabled}
+                  onClick={() => setConfirming(true)}
                 >
-                  {t("取消")}
+                  {t("应用全部变更")}
                 </button>
-                <button
-                  className={`${shared.button} ${shared.small}`}
-                  disabled={state.busy}
-                  onClick={() => {
-                    void state
-                      .taskAction(chosen.id, "apply")
-                      .then(() => setConfirming(false))
-                      .catch(() => {});
-                  }}
-                >
-                  {t("确认应用")}
-                </button>
-              </div>
-            ) : (
-              <button
-                className={shared.button}
-                disabled={state.busy || diff == null}
-                onClick={() => setConfirming(true)}
-              >
-                {t("应用到主工作区")}
-              </button>
-            ))}
+              )}
+            </>
+          )}
           {chosen.delivery_state === "applied" &&
             ["completed", "stopped", "failed", "interrupted"].includes(chosen.status) &&
             (cleaning ? (
@@ -511,9 +603,13 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
                   className={`${shared.dangerButton} ${shared.small}`}
                   disabled={state.busy}
                   onClick={() => {
+                    const targetId = chosen.id;
                     void state
-                      .taskAction(chosen.id, "cleanup")
-                      .then(() => setCleaning(false))
+                      .taskAction(targetId, "cleanup")
+                      .then(() => {
+                        if (!mountedRef.current || activeTaskIdRef.current !== targetId) return;
+                        setCleaning(false);
+                      })
                       .catch(() => {});
                   }}
                 >
@@ -533,7 +629,15 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
 
 export function Inspector({ state, onClose, onOpenApproval }: InspectorProps) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<InspectorTab>("agents");
+  const { layout, updateLayout } = usePreferences();
+  const [tab, setTab] = useState<InspectorTab>(() => toInspectorTab(layout.inspectorTab));
+  useEffect(() => {
+    setTab(toInspectorTab(layout.inspectorTab));
+  }, [layout.inspectorTab]);
+  const selectTab = (next: InspectorTab) => {
+    setTab(next);
+    updateLayout({ inspectorTab: next });
+  };
   const currentTasks = descendantTasks(state.tasks, state.sessionId);
   const rootApproval = rootSnapshot(state)?.pending_approval;
   const tabs: { key: InspectorTab; label: string; icon: React.ReactNode; count?: number }[] = [
@@ -562,7 +666,7 @@ export function Inspector({ state, onClose, onOpenApproval }: InspectorProps) {
         {tabs.map((item) => (
           <button
             key={item.key}
-            onClick={() => setTab(item.key)}
+            onClick={() => selectTab(item.key)}
             className={tab === item.key ? styles.selectedTab : ""}
             aria-current={tab === item.key ? "page" : undefined}
             title={t(item.label)}

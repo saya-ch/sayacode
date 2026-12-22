@@ -14,8 +14,33 @@ const colors = [
   ["#b3431a", "#ea772d", "#fff5d6", "#fff7e4"],
 ] as const;
 
+const darkColors = [
+  ["#2a2a26", "#3d3d37", "#8a8980", "#9e9d93"],
+  ["#4a4a44", "#40403a", "#b0aea6", "#95928a"],
+  ["#373732", "#474641", "#d4d2ca", "#c7c5bd"],
+  ["#63625b", "#54534d", "#fefef9", "#e6e5df"],
+  ["#85847b", "#727168", "#ffffff", "#f5f4f0"],
+  ["#a3a298", "#96958c", "#ffffff", "#ffffff"],
+  ["#c74f20", "#f0853a", "#fff7e0", "#fff9eb"],
+] as const;
+
+function isDarkTheme(): boolean {
+  return typeof document !== "undefined" && document.documentElement.dataset.theme === "dark";
+}
+
+function reducedMotionPreferred(): boolean {
+  if (typeof document !== "undefined") {
+    const attr = document.documentElement.dataset.reducedMotion;
+    if (attr === "reduce") return true;
+    if (attr === "no-preference") return false;
+  }
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    : false;
+}
+
 // Small particles moving on a tilted elliptical orbit behind the letters.
-function drawSparks(ctx: CanvasRenderingContext2D, pose: Pose) {
+function drawSparks(ctx: CanvasRenderingContext2D, pose: Pose, dark: boolean) {
   if (!pose.wave) return;
   const phase = pose.yaw - rest.yaw + pose.wave * 2 * Math.PI;
   const light = Math.sin(pose.wave * Math.PI);
@@ -30,7 +55,7 @@ function drawSparks(ctx: CanvasRenderingContext2D, pose: Pose) {
       Math.cos(angle) * 4 +
       (pose.pitch - rest.pitch) * 6;
     if (Math.abs(y - height / 2) < 12 && Math.abs(x - width / 2) < 79) continue;
-    ctx.fillStyle = i % 5 ? "#524e43" : "#cf612d";
+    ctx.fillStyle = i % 5 ? (dark ? "#b5b2a6" : "#524e43") : dark ? "#e88246" : "#cf612d";
     ctx.globalAlpha = light * (0.26 + (i % 7) * 0.08);
     ctx.font = "bold " + size + "px monospace";
     ctx.fillText(i % 19 === 0 ? "+" : i % 5 === 0 ? "*" : ".", x, y);
@@ -49,7 +74,11 @@ function mount(canvas: HTMLCanvasElement, compact: boolean) {
     gradient.addColorStop(1, b);
     return gradient;
   }
-  const palette = colors.map(([a, b, c, d]) => ({ base: ramp(a, b), ink: ramp(c, d) }));
+  let dark = isDarkTheme();
+  let palette = (dark ? darkColors : colors).map(([a, b, c, d]) => ({
+    base: ramp(a, b),
+    ink: ramp(c, d),
+  }));
   const pose = { ...rest };
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const target: Pose = { ...rest };
@@ -62,7 +91,7 @@ function mount(canvas: HTMLCanvasElement, compact: boolean) {
     ctx.clearRect(0, 0, width, height);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    if (!compact) drawSparks(ctx, pose);
+    if (!compact) drawSparks(ctx, pose, dark);
     ctx.font = 'bold 1.62px Consolas, "Liberation Mono", monospace';
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < width; x++) {
@@ -114,10 +143,10 @@ function mount(canvas: HTMLCanvasElement, compact: boolean) {
     if (t < 1 || moving) wake();
   }
   function wake() {
-    if (!raf && !motion.matches) raf = requestAnimationFrame(tick);
+    if (!raf && !reducedMotionPreferred()) raf = requestAnimationFrame(tick);
   }
   function move(event: PointerEvent) {
-    if (motion.matches) return;
+    if (reducedMotionPreferred()) return;
     const rect = canvas.getBoundingClientRect();
     const relative = (n: number) => Math.max(-0.5, Math.min(0.5, n - 0.5));
     target.yaw = relative((event.clientX - rect.left) / rect.width) * 0.82;
@@ -126,7 +155,7 @@ function mount(canvas: HTMLCanvasElement, compact: boolean) {
   }
   function reset() {
     Object.assign(target, rest);
-    if (motion.matches) {
+    if (reducedMotionPreferred()) {
       cancelAnimationFrame(raf);
       raf = 0;
       started = -Infinity;
@@ -135,7 +164,7 @@ function mount(canvas: HTMLCanvasElement, compact: boolean) {
     } else wake();
   }
   function burst(event: MouseEvent) {
-    if (motion.matches) return;
+    if (reducedMotionPreferred()) return;
     const rect = canvas.getBoundingClientRect();
     pose.origin = event.detail
       ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
@@ -143,6 +172,22 @@ function mount(canvas: HTMLCanvasElement, compact: boolean) {
     started = performance.now();
     wake();
   }
+  const themeObserver = new MutationObserver(() => {
+    const nextDark = isDarkTheme();
+    if (nextDark !== dark) {
+      dark = nextDark;
+      palette = (dark ? darkColors : colors).map(([a, b, c, d]) => ({
+        base: ramp(a, b),
+        ink: ramp(c, d),
+      }));
+      draw();
+    }
+    if (reducedMotionPreferred()) reset();
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme", "data-reduced-motion"],
+  });
   const button = canvas.parentElement!;
   const resizeObserver = new ResizeObserver(resize);
   resizeObserver.observe(canvas);
@@ -150,12 +195,13 @@ function mount(canvas: HTMLCanvasElement, compact: boolean) {
   button.addEventListener("pointermove", move);
   button.addEventListener("pointerleave", reset);
   button.addEventListener("click", burst);
-  if (!compact && !motion.matches) {
+  if (!compact && !reducedMotionPreferred()) {
     pose.origin = 0;
     started = performance.now();
     wake();
   }
   return () => {
+    themeObserver.disconnect();
     resizeObserver.disconnect();
     motion.removeEventListener("change", reset);
     button.removeEventListener("pointermove", move);

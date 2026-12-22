@@ -70,7 +70,7 @@
   border-color: var(--danger-border);
 }
 .dangerButton:hover {
-  background: #f8e6e6;
+  background: var(--danger-hover);
 }
 .small {
   min-height: 30px;
@@ -92,7 +92,7 @@
 .select:focus,
 .textarea:focus {
   border-color: var(--focus);
-  box-shadow: 0 0 0 3px #1919191c;
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 .field::placeholder,
 .textarea::placeholder {
@@ -123,7 +123,7 @@
   background: var(--text-faint);
 }
 .statusDot[data-status="running"] {
-  --status-halo: #19191938;
+  --status-halo: var(--focus-ring);
   background: var(--accent);
   animation: statusPulse 1.8s ease-out infinite;
 }

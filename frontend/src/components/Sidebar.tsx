@@ -2,6 +2,8 @@ import { Mark } from "./Mark";
 import { Fragment, useEffect, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Plus,
   SquarePen,
   Settings,
@@ -14,7 +16,9 @@ import {
 } from "lucide-react";
 import type { WorkspaceState } from "../state/useWorkspace";
 import type { Session } from "../api/types";
+import { clearDraft } from "../lib/drafts";
 import { displaySessionTitle, relativeTime, statusLabel } from "../lib/format";
+import { groupSessionsByTime, type SessionGroupKey } from "../lib/sessionGroups";
 import { DeleteSessionDialog } from "./DeleteSessionDialog";
 import { DirectoryPicker } from "./DirectoryPicker";
 import shared from "../styles/shared.module.css";
@@ -87,6 +91,7 @@ export function Sidebar({ state, onClose, onNavigate, onSettings }: SidebarProps
   const [name, setName] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<SessionGroupKey>>(() => new Set());
   const [, refreshRelativeTime] = useState(0);
   const [renaming, setRenaming] = useState<{
     kind: "workspace" | "session";
@@ -100,9 +105,20 @@ export function Sidebar({ state, onClose, onNavigate, onSettings }: SidebarProps
   const filteredWorkspaces = state.workspaces.filter((item) =>
     `${item.name} ${item.path}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
   );
+  const isSearching = search.trim().length > 0;
   const filteredSessions = state.sessions.filter((item) =>
     item.title.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
   );
+  const sessionGroups = groupSessionsByTime(filteredSessions);
+
+  function toggleGroup(key: SessionGroupKey) {
+    setCollapsedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
 
   return (
     <aside className={styles.sidebar} aria-label={t("工作区与会话")}>
@@ -273,71 +289,98 @@ export function Sidebar({ state, onClose, onNavigate, onSettings }: SidebarProps
         <span>{t("项目会话")}</span>
       </div>
       <nav className={styles.sessionList} aria-label={t("当前工作区会话")}>
-        {filteredSessions.map((session) => (
-          <Fragment key={session.id}>
-            <div className={styles.listRow}>
+        {sessionGroups.map((group) => {
+          const isCollapsed = !isSearching && collapsedGroups.has(group.key);
+          return (
+            <section className={styles.sessionGroup} key={group.key}>
               <button
-                className={`${styles.sessionItem} ${session.id === state.sessionId ? styles.selectedSession : ""}`}
+                type="button"
+                className={styles.groupHeader}
+                aria-expanded={!isCollapsed}
                 onClick={() => {
-                  state.selectSession(session.id);
-                  onNavigate();
+                  if (!isSearching) toggleGroup(group.key);
                 }}
-                aria-current={session.id === state.sessionId ? "page" : undefined}
               >
-                {session.status === "idle" ? (
-                  <MessageSquare size={15} aria-hidden="true" />
+                {isCollapsed ? (
+                  <ChevronRight size={13} aria-hidden="true" />
                 ) : (
-                  <span
-                    className={shared.statusDot}
-                    data-status={session.status}
-                    aria-hidden="true"
-                  />
+                  <ChevronDown size={13} aria-hidden="true" />
                 )}
-                <span className={styles.sessionBody} title={displaySessionTitle(session.title, t)}>
-                  {displaySessionTitle(session.title, t)}
-                </span>
-                <small>
-                  {session.status === "idle" && session.updated_at
-                    ? relativeTime(session.updated_at, t, language)
-                    : statusLabel(session.status, t)}
-                </small>
+                <span>{t(group.labelKey)}</span>
+                <span className={styles.groupCount}>{group.items.length}</span>
               </button>
-              <button
-                className={`${shared.iconButton} ${styles.renameButton}`}
-                aria-label={t("重命名会话")}
-                title={t("重命名会话")}
-                onClick={() =>
-                  setRenaming({ kind: "session", id: session.id, value: session.title })
-                }
-              >
-                <Pencil size={14} />
-              </button>
-              <button
-                className={`${shared.iconButton} ${styles.deleteButton}`}
-                aria-label={t("删除会话")}
-                title={t("删除会话")}
-                onClick={() => setDeleteTarget(session)}
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
-            {renaming?.kind === "session" && renaming.id === session.id && (
-              <RenameForm
-                label={t("会话标题")}
-                value={renaming.value}
-                onChange={(value) => setRenaming({ ...renaming, value })}
-                onSave={() => {
-                  void state
-                    .renameSession(session.id, renaming.value.trim())
-                    .then(() => setRenaming(null))
-                    .catch(() => {});
-                }}
-                onCancel={() => setRenaming(null)}
-                busy={state.busy}
-              />
-            )}
-          </Fragment>
-        ))}
+              {!isCollapsed &&
+                group.items.map((session) => (
+                  <Fragment key={session.id}>
+                    <div className={styles.listRow}>
+                      <button
+                        className={`${styles.sessionItem} ${session.id === state.sessionId ? styles.selectedSession : ""}`}
+                        onClick={() => {
+                          state.selectSession(session.id);
+                          onNavigate();
+                        }}
+                        aria-current={session.id === state.sessionId ? "page" : undefined}
+                      >
+                        {session.status === "idle" ? (
+                          <MessageSquare size={15} aria-hidden="true" />
+                        ) : (
+                          <span
+                            className={shared.statusDot}
+                            data-status={session.status}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className={styles.sessionBody}
+                          title={displaySessionTitle(session.title, t)}
+                        >
+                          {displaySessionTitle(session.title, t)}
+                        </span>
+                        <small>
+                          {session.status === "idle" && session.updated_at
+                            ? relativeTime(session.updated_at, t, language)
+                            : statusLabel(session.status, t)}
+                        </small>
+                      </button>
+                      <button
+                        className={`${shared.iconButton} ${styles.renameButton}`}
+                        aria-label={t("重命名会话")}
+                        title={t("重命名会话")}
+                        onClick={() =>
+                          setRenaming({ kind: "session", id: session.id, value: session.title })
+                        }
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        className={`${shared.iconButton} ${styles.deleteButton}`}
+                        aria-label={t("删除会话")}
+                        title={t("删除会话")}
+                        onClick={() => setDeleteTarget(session)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                    {renaming?.kind === "session" && renaming.id === session.id && (
+                      <RenameForm
+                        label={t("会话标题")}
+                        value={renaming.value}
+                        onChange={(value) => setRenaming({ ...renaming, value })}
+                        onSave={() => {
+                          void state
+                            .renameSession(session.id, renaming.value.trim())
+                            .then(() => setRenaming(null))
+                            .catch(() => {});
+                        }}
+                        onCancel={() => setRenaming(null)}
+                        busy={state.busy}
+                      />
+                    )}
+                  </Fragment>
+                ))}
+            </section>
+          );
+        })}
         {filteredSessions.length === 0 && (
           <div className={styles.listEmpty}>
             {t(state.sessions.length ? "没有匹配的会话" : "还没有会话，可以新建一个。")}
@@ -377,7 +420,11 @@ export function Sidebar({ state, onClose, onNavigate, onSettings }: SidebarProps
       {deleteTarget && (
         <DeleteSessionDialog
           session={deleteTarget}
-          onDelete={state.deleteSession}
+          onDelete={async (threadId) => {
+            await state.deleteSession(threadId);
+            const workspaceId = deleteTarget.workspace_id || state.workspaceId;
+            if (workspaceId) clearDraft(workspaceId, threadId);
+          }}
           onClose={() => setDeleteTarget(null)}
         />
       )}

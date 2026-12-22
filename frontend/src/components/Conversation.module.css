@@ -178,7 +178,80 @@
   color: var(--text);
 }
 .message {
+  position: relative;
   display: flex;
+}
+.messageActions {
+  position: absolute;
+  top: -10px;
+  right: 4px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-main);
+  box-shadow: 0 2px 8px var(--shadow-color);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.userMessage .messageActions {
+  right: auto;
+  left: 4px;
+}
+.message:hover .messageActions,
+.message:focus-within .messageActions,
+.messageActions[data-open="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.messageActionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+}
+.messageActionButton:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.messageActionError {
+  color: var(--danger);
+}
+.copyFallback {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: 6px;
+  background: var(--danger-surface);
+  color: var(--danger);
+  font-size: 12px;
+}
+.copyFallback textarea {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface-main);
+  color: var(--text);
+  font: 12px/1.5 var(--mono);
+  resize: vertical;
+}
+@media (hover: none), (pointer: coarse) {
+  .messageActions {
+    opacity: 0.92;
+    pointer-events: auto;
+  }
 }
 .inboxMessage {
   padding: 12px;
@@ -265,9 +338,11 @@
 }
 .markdown h1,
 .markdown h2,
-.markdown h3 {
+.markdown h3,
+.markdown h4 {
   margin: 1.2em 0 0.45em;
-  line-height: 1.3;
+  line-height: 1.35;
+  font-weight: 650;
   color: var(--text);
 }
 .markdown h1 {
@@ -279,6 +354,14 @@
 .markdown h3 {
   font-size: 15px;
 }
+.markdown h4 {
+  font-size: 14px;
+}
+.markdown hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
 .markdown pre,
 .markdown details pre {
   max-width: 100%;
@@ -286,50 +369,86 @@
   padding: 13px 15px;
   overflow-x: auto;
   white-space: pre;
-  color: #f4f4f4;
-  background: #202020;
+  color: var(--code-text);
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   font: 12px/1.65 var(--mono);
 }
 .markdown code {
-  padding: 2px 4px;
+  padding: 2px 5px;
   color: var(--text);
   background: var(--surface-elevated);
+  border: 1px solid var(--border);
   border-radius: 4px;
   font: 0.88em var(--mono);
+  overflow-wrap: anywhere;
 }
 .markdown pre code {
   padding: 0;
+  border: 0;
   color: inherit;
   background: none;
+  overflow-wrap: normal;
 }
 .markdown a {
-  color: var(--accent);
+  color: var(--brand-detail);
+  text-decoration: underline;
   text-decoration-color: var(--border-strong);
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 .markdown blockquote {
   margin: 12px 0;
   padding: 2px 13px;
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--border-strong);
   color: var(--text-muted);
 }
-.markdown table {
-  display: block;
-  width: max-content;
+.markdown blockquote > :first-child {
+  margin-top: 0;
+}
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+.markdown :global(.markdown-table-scroll) {
   max-width: 100%;
+  margin: 10px 0;
   overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.markdown table {
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
+  font-size: 13px;
+}
+.markdown thead th {
+  background: var(--surface-elevated);
+  font-weight: 600;
+  text-align: left;
 }
 .markdown td,
 .markdown th {
-  padding: 5px 9px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
+  white-space: nowrap;
 }
 .markdown ul,
 .markdown ol {
   padding-left: 22px;
+  margin: 0.4em 0 0.75em;
+}
+.markdown li {
+  margin: 0.2em 0;
+}
+.markdown li > ul,
+.markdown li > ol {
+  margin: 0.2em 0;
+}
+.markdown input[type="checkbox"] {
+  margin-right: 6px;
+  vertical-align: middle;
 }
 .markdown details {
   display: inline-block;
@@ -714,4 +833,73 @@
 .header h1 span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.exportOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--surface-scrim);
+}
+.exportDialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 61;
+  width: min(calc(100vw - 32px), 440px);
+  transform: translate(-50%, -50%);
+  padding: 18px 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-panel);
+  color: var(--text);
+  box-shadow: 0 18px 48px var(--shadow-color);
+}
+.exportDialog h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 650;
+}
+.exportDescription {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.exportOptions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.exportOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+.exportWarnings {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-sm);
+  background: var(--warning-surface);
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.exportWarnings ul {
+  margin: 0;
+  padding-left: 16px;
+}
+.exportMeta {
+  margin: 0 0 14px;
+  color: var(--text-faint);
+  font: 12px var(--mono);
+  overflow-wrap: anywhere;
+}
+.exportFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

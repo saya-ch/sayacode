@@ -1,0 +1,575 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stateBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  color: var(--text-muted);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.warningBanner,
+.errorBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.warningBanner {
+  color: var(--warning);
+  background: var(--warning-surface);
+  border: 1px solid var(--warning-border);
+}
+
+.errorBanner {
+  color: var(--danger);
+  background: var(--danger-surface);
+  border: 1px solid var(--danger-border);
+}
+
+.errorBanner p {
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.bannerBody {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bannerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.infoNote {
+  padding: 7px 9px;
+  color: var(--text-muted);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.summaryBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 2px;
+  font-size: 12px;
+}
+
+.summaryStats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+}
+
+.summaryActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.statAdd {
+  color: var(--diff-add-ink);
+  font: 600 11px var(--mono);
+}
+
+.statDel {
+  color: var(--diff-del-ink);
+  font: 600 11px var(--mono);
+}
+
+.statMeta {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.filterBox {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.filterIcon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.filterInput {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px 4px 28px;
+  color: var(--text);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.filterHint {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.fileList {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 2px 0;
+}
+
+.fileRow {
+  width: 100%;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  color: var(--text);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-size: 12px;
+}
+
+.fileRow:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.fileRowActive {
+  background: var(--surface-selected);
+  border-color: var(--border-strong);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.statusBadge {
+  flex: none;
+  min-width: 24px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  text-align: center;
+  font: 700 10px/1.4 var(--mono);
+  border: 1px solid var(--border);
+}
+
+.statusAdded {
+  color: var(--diff-add-ink);
+  background: var(--diff-add-bg);
+  border-color: var(--success-border);
+}
+
+.statusDeleted {
+  color: var(--diff-del-ink);
+  background: var(--diff-del-bg);
+  border-color: var(--danger-border);
+}
+
+.statusModified {
+  color: var(--warning);
+  background: var(--warning-surface);
+  border-color: var(--warning-border);
+}
+
+.statusRenamed,
+.statusMode {
+  color: var(--text-muted);
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+}
+
+.statusBinary {
+  color: var(--text-faint);
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+}
+
+.filePath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.fileCounts {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.emptyFilter {
+  padding: 12px 8px;
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.rawPreviewInline {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  color: var(--text-muted);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.5 var(--mono);
+}
+
+.dialogOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--surface-scrim);
+}
+
+.dialogContent {
+  position: fixed;
+  inset: 24px;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-main);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 24px 60px var(--shadow-color);
+  overflow: hidden;
+}
+
+.dialogHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--surface-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.dialogTitleWrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dialogTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.dialogSubtitle {
+  color: var(--text-faint);
+  font: 12px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialogControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.hunkNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  font-size: 12px;
+}
+
+.modeToggle {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+}
+
+.modeToggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  color: var(--text-faint);
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.modeToggle .modeActive {
+  color: var(--text);
+  background: var(--surface-elevated);
+}
+
+.dialogBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.dialogSidebar {
+  width: 268px;
+  flex: none;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--surface-panel);
+  border-right: 1px solid var(--border);
+}
+
+.sidebarList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dialogMain {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  background: var(--surface-canvas);
+}
+
+.narrowNote {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  color: var(--text-muted);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.hunkStack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hunkBlock {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-main);
+}
+
+.hunkHeader {
+  padding: 6px 10px;
+  color: var(--diff-hunk-ink);
+  background: var(--diff-hunk-bg);
+  border-bottom: 1px solid var(--border);
+  font: 12px/1.4 var(--mono);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.tableScroll {
+  overflow-x: auto;
+}
+
+.diffTable,
+.splitTable {
+  width: 100%;
+  border-collapse: collapse;
+  font: 12px/1.55 var(--mono);
+}
+
+.gutter {
+  width: 44px;
+  min-width: 44px;
+  padding: 0 6px;
+  color: var(--text-faint);
+  text-align: right;
+  user-select: none;
+  vertical-align: top;
+}
+
+.sign {
+  width: 18px;
+  min-width: 18px;
+  padding: 0 2px;
+  text-align: center;
+  user-select: none;
+  vertical-align: top;
+  font-weight: 700;
+}
+
+.codeCell,
+.splitCode {
+  padding: 0 10px 0 4px;
+  white-space: pre;
+  vertical-align: top;
+}
+
+.splitCode {
+  width: 50%;
+}
+
+.splitDivider {
+  border-left: 1px solid var(--border);
+}
+
+.lineAdd {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-ink);
+}
+
+.lineAdd .gutter {
+  background: var(--diff-add-gutter);
+  color: var(--diff-add-ink);
+}
+
+.lineDel {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-ink);
+}
+
+.lineDel .gutter {
+  background: var(--diff-del-gutter);
+  color: var(--diff-del-ink);
+}
+
+.lineContext {
+  color: var(--code-text);
+  background: var(--surface-main);
+}
+
+.lineMeta {
+  color: var(--text-faint);
+  background: var(--surface-elevated);
+}
+
+.cellEmpty {
+  background: var(--surface-elevated);
+}
+
+.truncatedTag,
+.noNewlineTag {
+  margin-left: 8px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--warning);
+  background: var(--warning-surface);
+  border: 1px solid var(--warning-border);
+}
+
+.noticeCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  color: var(--text-muted);
+  background: var(--surface-main);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+.noticeCard strong {
+  display: block;
+  color: var(--text);
+  margin-bottom: 3px;
+}
+
+.noticeCard p {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.modeNote,
+.longLineBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  color: var(--text-muted);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.rawFullView {
+  margin: 0;
+  padding: 12px;
+  color: var(--code-text);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  white-space: pre;
+  overflow: auto;
+  font: 12px/1.55 var(--mono);
+}
+
+@media (max-width: 768px) {
+  .dialogContent {
+    inset: 8px;
+  }
+
+  .dialogBody {
+    flex-direction: column;
+  }
+
+  .dialogSidebar {
+    width: 100%;
+    max-height: 160px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+}

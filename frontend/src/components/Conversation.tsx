@@ -1,11 +1,18 @@
 import { Mark } from "./Mark";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowUp,
+  Check,
+  Copy,
+  CornerUpLeft,
+  Download,
   FolderClosed,
   Activity,
   MessageSquare,
+  Quote,
+  RotateCcw,
   Settings2,
   ArrowDown,
   ChevronDown,
@@ -25,6 +32,15 @@ import type { AgentMessage, Attachment, Todo } from "../api/types";
 import type { WorkspaceState } from "../state/useWorkspace";
 import { agentColor, displaySessionTitle, elapsed, roleLabel, statusLabel } from "../lib/format";
 import { projectConversationTimeline } from "../lib/conversationTimeline";
+import {
+  isComposingKeyEvent,
+  parseSlashInput,
+  resolveCommands,
+  searchCommands,
+  type ResolvedCommand,
+} from "../lib/commands";
+import { clearDraftIfVersion, readDraft, saveDraft } from "../lib/drafts";
+import { buildThreadMarkdownExport, downloadMarkdownFile } from "../lib/exportMarkdown";
 import { descendantTasks } from "../lib/tasks";
 import { projectActivity } from "../state/activity";
 import shared from "../styles/shared.module.css";
@@ -33,6 +49,7 @@ import { useI18n } from "../i18n";
 import { ComposerActions } from "./ComposerActions";
 import { ConversationProcess } from "./ConversationProcess";
 import { QueueDock } from "./QueueDock";
+import { handleSlashMenuKeyDown, SlashMenu } from "./SlashMenu";
 
 const Trajectory = lazy(() =>
   import("./Trajectory").then((module) => ({ default: module.Trajectory })),
@@ -61,6 +78,10 @@ interface ConversationProps {
   onOpenInspector: () => void;
   onOpenApproval: () => void;
   onOpenProducts: (tab?: "models" | "thread" | "global") => void;
+  onExecuteCommand?: (command: ResolvedCommand) => void;
+  exportTrigger?: number;
+  requestedView?: { view: "chat" | "trajectory"; seq: number } | null;
+  promptInsert?: { text: string; seq: number } | null;
 }
 
 function useNow(active: boolean): number {
@@ -78,8 +99,34 @@ function RunElapsed({ startedAt }: { startedAt: string }) {
   return <>{elapsed(startedAt, now) || "0s"}</>;
 }
 
-export function ChatMessage({ message, agentName }: { message: AgentMessage; agentName: string }) {
+export interface ChatMessageProps {
+  message: AgentMessage;
+  agentName: string;
+  scopeKey?: string;
+  previousUserText?: string | null;
+  onQuote?: (text: string) => void;
+  onReusePrompt?: (text: string) => void;
+}
+
+export function ChatMessage({
+  message,
+  agentName,
+  scopeKey,
+  previousUserText,
+  onQuote,
+  onReusePrompt,
+}: ChatMessageProps) {
   const { t, language } = useI18n();
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const fallbackRef = useRef<HTMLTextAreaElement>(null);
+  const resetTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
+    };
+  }, []);
+
   if (message.role === "system") return null;
   if (message.role === "context_summary") {
     return (
@@ -88,7 +135,7 @@ export function ChatMessage({ message, agentName }: { message: AgentMessage; age
           <summary>{t("上下文摘要")}</summary>
           <div className={styles.markdown}>
             <Suspense fallback={<p>{message.text}</p>}>
-              <MarkdownContent text={message.text} />
+              <MarkdownContent text={message.text} scopeKey={scopeKey} />
             </Suspense>
           </div>
         </details>
@@ -101,13 +148,32 @@ export function ChatMessage({ message, agentName }: { message: AgentMessage; age
   const assistant = message.role === "ai" || message.role === "assistant";
   const intermediate = assistant && message.has_tool_calls;
   const summary = assistant ? message.reasoning_summary : null;
+  const showActions = (user || assistant) && Boolean(message.text.trim());
+  const copyMessage = async () => {
+    if (resetTimer.current !== null) {
+      window.clearTimeout(resetTimer.current);
+      resetTimer.current = null;
+    }
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(message.text);
+      setCopyState("copied");
+      resetTimer.current = window.setTimeout(() => {
+        setCopyState("idle");
+        resetTimer.current = null;
+      }, 1600);
+    } catch {
+      setCopyState("failed");
+      window.requestAnimationFrame(() => fallbackRef.current?.select());
+    }
+  };
   const body = message.text.trim() && (
     <div className={styles.markdown}>
       {inbox ? (
         <p>{message.text}</p>
       ) : (
         <Suspense fallback={<p>{message.text}</p>}>
-          <MarkdownContent text={message.text} />
+          <MarkdownContent text={message.text} scopeKey={scopeKey} />
         </Suspense>
       )}
     </div>
@@ -118,6 +184,73 @@ export function ChatMessage({ message, agentName }: { message: AgentMessage; age
       data-intermediate={intermediate || undefined}
       className={`${styles.message} ${user ? styles.userMessage : ""} ${inbox ? styles.inboxMessage : ""}`}
     >
+      {showActions && (
+        <div
+          className={styles.messageActions}
+          role="toolbar"
+          aria-label={t("消息操作")}
+          data-open={copyState === "failed" || undefined}
+        >
+          <button
+            type="button"
+            className={`${styles.messageActionButton} ${copyState === "failed" ? styles.messageActionError : ""}`}
+            aria-label={t(
+              copyState === "copied"
+                ? "已复制消息"
+                : copyState === "failed"
+                  ? "复制失败"
+                  : "复制 Markdown",
+            )}
+            title={t(
+              copyState === "copied"
+                ? "已复制消息"
+                : copyState === "failed"
+                  ? "复制失败"
+                  : "复制 Markdown",
+            )}
+            onClick={() => void copyMessage()}
+          >
+            {copyState === "copied" ? (
+              <Check size={14} aria-hidden="true" />
+            ) : (
+              <Copy size={14} aria-hidden="true" />
+            )}
+          </button>
+          {onQuote && (
+            <button
+              type="button"
+              className={styles.messageActionButton}
+              aria-label={t("引用到输入框")}
+              title={t("引用到输入框")}
+              onClick={() => onQuote(message.text)}
+            >
+              <Quote size={14} aria-hidden="true" />
+            </button>
+          )}
+          {user && onReusePrompt && (
+            <button
+              type="button"
+              className={styles.messageActionButton}
+              aria-label={t("放回输入框")}
+              title={t("放回输入框")}
+              onClick={() => onReusePrompt(message.text)}
+            >
+              <CornerUpLeft size={14} aria-hidden="true" />
+            </button>
+          )}
+          {assistant && onReusePrompt && previousUserText && (
+            <button
+              type="button"
+              className={styles.messageActionButton}
+              aria-label={t("把对应提问放回输入框")}
+              title={t("把对应提问放回输入框")}
+              onClick={() => onReusePrompt(previousUserText)}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
       <div className={styles.messageBody}>
         {inbox && (
           <div className={styles.messageHeader}>
@@ -140,7 +273,10 @@ export function ChatMessage({ message, agentName }: { message: AgentMessage; age
             </summary>
             <div className={styles.markdown}>
               <Suspense fallback={<p>{summary}</p>}>
-                <MarkdownContent text={summary} />
+                <MarkdownContent
+                  text={summary}
+                  scopeKey={scopeKey ? `${scopeKey}:summary` : undefined}
+                />
               </Suspense>
             </div>
           </details>
@@ -156,6 +292,19 @@ export function ChatMessage({ message, agentName }: { message: AgentMessage; age
           </details>
         ) : (
           body
+        )}
+        {copyState === "failed" && (
+          <div className={styles.copyFallback} role="alert">
+            <div>{t("无法访问剪贴板，请手动全选复制以下内容。")}</div>
+            <textarea
+              ref={fallbackRef}
+              readOnly
+              value={message.text}
+              rows={Math.min(6, Math.max(2, message.text.split("\n").length))}
+              aria-label={t("手动复制消息")}
+              onFocus={(event) => event.currentTarget.select()}
+            />
+          </div>
         )}
       </div>
     </article>
@@ -213,11 +362,21 @@ export function Conversation({
   onOpenInspector,
   onOpenApproval,
   onOpenProducts,
+  onExecuteCommand,
+  exportTrigger,
+  requestedView,
+  promptInsert,
 }: ConversationProps) {
   const { t } = useI18n();
   const [view, setView] = useState<"chat" | "trajectory">("chat");
   const [showJump, setShowJump] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportIncludeReasoning, setExportIncludeReasoning] = useState(false);
+  const [exportIncludeTools, setExportIncludeTools] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draftVersions = useRef<Record<string, number>>({});
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
   const [attachmentsByThread, setAttachmentsByThread] = useState<Record<string, Attachment[]>>({});
   const [uploadsByThread, setUploadsByThread] = useState<Record<string, number>>({});
   const [submittingByThread, setSubmittingByThread] = useState<Record<string, boolean>>({});
@@ -233,13 +392,104 @@ export function Conversation({
   const color = selectedTask ? agentColor(selectedTask.thread_id) : "var(--agent-saya)";
   const currentStatus = state.snapshot?.status ?? "idle";
   const threadId = state.threadId;
+  const workspaceId = state.workspaceId;
+  const draftMapKey = threadId ? `${workspaceId ?? ""}::${threadId}` : "";
   const submitting = threadId ? Boolean(submittingByThread[threadId]) : false;
-  const draft = threadId ? (drafts[threadId] ?? "") : "";
+  const draft = draftMapKey ? (drafts[draftMapKey] ?? "") : "";
   const attachments = threadId ? (attachmentsByThread[threadId] ?? []) : [];
   const uploading = threadId ? (uploadsByThread[threadId] ?? 0) > 0 : false;
   const hasModel = Boolean(state.snapshot?.effective_model || state.settings?.active_profile);
   const running = currentStatus === "running";
   const runActive = running || currentStatus === "stopping";
+  const canCompact = Boolean(
+    threadId && !state.busy && !runActive && !state.snapshot?.pending_approval,
+  );
+  const hasMessages = Boolean(state.snapshot?.messages?.length);
+  const slashCommands = useMemo(
+    () =>
+      resolveCommands({
+        hasWorkspace: Boolean(workspaceId),
+        hasThread: Boolean(threadId),
+        hasMessages,
+        hasPendingApproval: Boolean(state.snapshot?.pending_approval),
+        canCompact,
+        isBusy: state.busy || runActive,
+      }),
+    [
+      workspaceId,
+      threadId,
+      hasMessages,
+      state.snapshot?.pending_approval,
+      canCompact,
+      state.busy,
+      runActive,
+    ],
+  );
+  const parsedSlash = useMemo(() => parseSlashInput(draft), [draft]);
+  const slashMenuOpen = Boolean(threadId && parsedSlash !== null && slashDismissedFor !== draft);
+  const matchedSlashCommands = useMemo(
+    () => (parsedSlash ? searchCommands(slashCommands, parsedSlash.query, t) : []),
+    [parsedSlash, slashCommands, t],
+  );
+
+  // Hydrate persisted draft when switching workspace/thread
+  useEffect(() => {
+    if (!threadId || !workspaceId || !draftMapKey) return;
+    setDrafts((current) => {
+      if (Object.hasOwn(current, draftMapKey)) return current;
+      const saved = readDraft(workspaceId, threadId);
+      if (!saved) return current;
+      draftVersions.current[draftMapKey] = saved.version;
+      return { ...current, [draftMapKey]: saved.text };
+    });
+  }, [workspaceId, threadId, draftMapKey]);
+
+  // Reset slash dismissal when thread switches or input stops being a slash command
+  useEffect(() => {
+    setSlashDismissedFor(null);
+    setSlashIndex(0);
+  }, [draftMapKey]);
+
+  useEffect(() => {
+    if (parsedSlash === null && slashDismissedFor !== null) {
+      setSlashDismissedFor(null);
+    }
+  }, [parsedSlash, slashDismissedFor]);
+
+  // Respond to external export trigger from CommandPalette
+  const lastExportTrigger = useRef(exportTrigger ?? 0);
+  useEffect(() => {
+    if (exportTrigger && exportTrigger !== lastExportTrigger.current && state.snapshot) {
+      lastExportTrigger.current = exportTrigger;
+      setExportOpen(true);
+    }
+  }, [exportTrigger, state.snapshot]);
+
+  // Respond to external view switch requests from CommandPalette
+  const lastViewSeq = useRef(requestedView?.seq ?? 0);
+  useEffect(() => {
+    if (requestedView && requestedView.seq !== lastViewSeq.current) {
+      lastViewSeq.current = requestedView.seq;
+      setView(requestedView.view);
+    }
+  }, [requestedView]);
+
+  // Respond to external prompt template insertions from CommandPalette
+  const lastPromptSeq = useRef(promptInsert?.seq ?? 0);
+  useEffect(() => {
+    if (promptInsert && promptInsert.seq !== lastPromptSeq.current && threadId && draftMapKey) {
+      lastPromptSeq.current = promptInsert.seq;
+      const next = promptInsert.text;
+      if (workspaceId) {
+        const saved = saveDraft(workspaceId, threadId, next);
+        draftVersions.current[draftMapKey] = saved.version;
+      }
+      retryIds.current.delete(threadId);
+      setDrafts((current) => ({ ...current, [draftMapKey]: next }));
+      setSlashDismissedFor(null);
+      window.requestAnimationFrame(() => composer.current?.focus());
+    }
+  }, [promptInsert, threadId, workspaceId, draftMapKey]);
   const canSteerQueue =
     !["paused", "stopping", "stopped", "interrupted"].includes(currentStatus) &&
     !state.snapshot?.pending_approval;
@@ -284,10 +534,99 @@ export function Conversation({
   }, [threadId]);
 
   const updateDraft = (value: string) => {
-    if (!threadId) return;
+    if (!threadId || !draftMapKey) return;
     retryIds.current.delete(threadId);
-    setDrafts((current) => ({ ...current, [threadId]: value }));
+    if (workspaceId) {
+      const saved = saveDraft(workspaceId, threadId, value);
+      draftVersions.current[draftMapKey] = saved.version;
+    }
+    setDrafts((current) => ({ ...current, [draftMapKey]: value }));
   };
+
+  const handleSelectSlashCommand = (command: ResolvedCommand) => {
+    if (!threadId || !draftMapKey) return;
+    if (command.promptTemplateKey) {
+      const template = t(command.promptTemplateKey);
+      const trailing = parsedSlash?.trailingArgs.trim() ?? "";
+      const next = trailing ? `${template}${trailing}` : template;
+      updateDraft(next);
+      setSlashDismissedFor(null);
+      window.requestAnimationFrame(() => composer.current?.focus());
+      return;
+    }
+    // Clear the slash text without sending and delegate action to parent
+    updateDraft("");
+    setSlashDismissedFor(null);
+    if (command.id === "chat") {
+      setView("chat");
+    } else if (command.id === "trace") {
+      setView("trajectory");
+    } else if (command.id === "export") {
+      if (state.snapshot) setExportOpen(true);
+    } else if (onExecuteCommand) {
+      onExecuteCommand(command);
+    } else if (command.id === "settings") {
+      onOpenProducts("global");
+    } else if (command.id === "model") {
+      onOpenProducts("models");
+    }
+  };
+
+  const appendQuoteToDraft = (text: string) => {
+    if (!threadId || !draftMapKey) return;
+    const quoted = text
+      .split("\n")
+      .map((line) => (line ? `> ${line}` : ">"))
+      .join("\n");
+    retryIds.current.delete(threadId);
+    setDrafts((current) => {
+      const existing = current[draftMapKey] ?? "";
+      const next = existing.trim() ? `${existing.trimEnd()}\n\n${quoted}\n` : `${quoted}\n`;
+      if (workspaceId) {
+        const saved = saveDraft(workspaceId, threadId, next);
+        draftVersions.current[draftMapKey] = saved.version;
+      }
+      return { ...current, [draftMapKey]: next };
+    });
+    window.requestAnimationFrame(() => composer.current?.focus());
+  };
+
+  const reusePromptInDraft = (text: string) => {
+    if (!threadId || !draftMapKey) return;
+    retryIds.current.delete(threadId);
+    setDrafts((current) => {
+      const existing = current[draftMapKey] ?? "";
+      const next = existing.trim() ? `${existing.trimEnd()}\n\n${text}` : text;
+      if (workspaceId) {
+        const saved = saveDraft(workspaceId, threadId, next);
+        draftVersions.current[draftMapKey] = saved.version;
+      }
+      return { ...current, [draftMapKey]: next };
+    });
+    window.requestAnimationFrame(() => composer.current?.focus());
+  };
+
+  const exportPreview = useMemo(() => {
+    if (!exportOpen || !state.snapshot) return null;
+    return buildThreadMarkdownExport({
+      title: selectedTask
+        ? `${roleLabel(selectedTask.role, t)} · ${name}`
+        : displaySessionTitle(state.snapshot.title, t),
+      threadId: state.snapshot.thread_id,
+      messages: state.snapshot.messages,
+      status: state.snapshot.status,
+      includeReasoning: exportIncludeReasoning,
+      includeTools: exportIncludeTools,
+    });
+  }, [
+    exportOpen,
+    exportIncludeReasoning,
+    exportIncludeTools,
+    name,
+    selectedTask,
+    state.snapshot,
+    t,
+  ]);
 
   const ownEvents = useMemo(
     () => state.liveEvents.filter((event) => event.thread_id === threadId),
@@ -313,6 +652,19 @@ export function Conversation({
     ],
   );
   const rowCount = timelineRows.length + (state.liveText ? 1 : 0);
+  const previousUserTexts = useMemo(() => {
+    const result: (string | null)[] = [];
+    let lastUser: string | null = null;
+    for (const row of timelineRows) {
+      if (row.kind === "message" && (row.message.role === "human" || row.message.role === "user")) {
+        lastUser = row.message.text.trim() ? row.message.text : null;
+        result.push(null);
+      } else {
+        result.push(lastUser);
+      }
+    }
+    return result;
+  }, [timelineRows]);
   const activeProcessItems = timelineRows.reduce(
     (count, row) => (row.kind === "process" && row.active ? row.items.length : count),
     0,
@@ -349,18 +701,25 @@ export function Conversation({
   }, [state.liveEvents.length, view]);
 
   const submit = () => {
-    if (!threadId || submittingThreads.current.has(threadId)) return;
+    if (!threadId || !draftMapKey || submittingThreads.current.has(threadId)) return;
     const text = draft.trim();
     if ((!text && !attachments.length) || !canSend) return;
+    const ownerWorkspace = workspaceId;
+    const ownerThread = threadId;
+    const ownerKey = draftMapKey;
+    const submittedVersion =
+      draftVersions.current[ownerKey] ??
+      (ownerWorkspace ? readDraft(ownerWorkspace, ownerThread)?.version : undefined) ??
+      0;
     const selected = attachments;
     const signature = JSON.stringify([text, selected.map((item) => item.id)]);
-    const retry = retryIds.current.get(threadId);
+    const retry = retryIds.current.get(ownerThread);
     const messageId = retry?.signature === signature ? retry.id : crypto.randomUUID();
-    retryIds.current.set(threadId, { signature, id: messageId });
-    submittingThreads.current.add(threadId);
-    setSubmittingByThread((current) => ({ ...current, [threadId]: true }));
-    setDrafts((current) => ({ ...current, [threadId]: "" }));
-    setAttachmentsByThread((current) => ({ ...current, [threadId]: [] }));
+    retryIds.current.set(ownerThread, { signature, id: messageId });
+    submittingThreads.current.add(ownerThread);
+    setSubmittingByThread((current) => ({ ...current, [ownerThread]: true }));
+    setDrafts((current) => ({ ...current, [ownerKey]: "" }));
+    setAttachmentsByThread((current) => ({ ...current, [ownerThread]: [] }));
     void state
       .send(
         text,
@@ -368,15 +727,23 @@ export function Conversation({
         messageId,
       )
       .then(() => {
-        if (retryIds.current.get(threadId)?.id === messageId) retryIds.current.delete(threadId);
+        if (retryIds.current.get(ownerThread)?.id === messageId) {
+          retryIds.current.delete(ownerThread);
+        }
+        // Only clear persisted draft if user has not typed a newer version while sending
+        if (ownerWorkspace && submittedVersion > 0) {
+          clearDraftIfVersion(ownerWorkspace, ownerThread, submittedVersion);
+        }
       })
       .catch(() => {
-        setDrafts((current) => ({ ...current, [threadId]: text }));
-        setAttachmentsByThread((current) => ({ ...current, [threadId]: selected }));
+        setDrafts((current) =>
+          (current[ownerKey] ?? "") === "" ? { ...current, [ownerKey]: text } : current,
+        );
+        setAttachmentsByThread((current) => ({ ...current, [ownerThread]: selected }));
       })
       .finally(() => {
-        submittingThreads.current.delete(threadId);
-        setSubmittingByThread((current) => ({ ...current, [threadId]: false }));
+        submittingThreads.current.delete(ownerThread);
+        setSubmittingByThread((current) => ({ ...current, [ownerThread]: false }));
       });
   };
 
@@ -509,6 +876,17 @@ export function Conversation({
               )}
             </span>
           )}
+          {state.snapshot && (
+            <button
+              type="button"
+              className={shared.iconButton}
+              aria-label={t("导出当前线程")}
+              title={t("导出当前线程")}
+              onClick={() => setExportOpen(true)}
+            >
+              <Download size={17} />
+            </button>
+          )}
           <button
             className={shared.iconButton}
             aria-label={t("打开设置")}
@@ -565,7 +943,14 @@ export function Conversation({
                           style={{ transform: `translateY(${item.start}px)` }}
                         >
                           {row?.kind === "message" ? (
-                            <ChatMessage message={row.message} agentName={name} />
+                            <ChatMessage
+                              message={row.message}
+                              agentName={name}
+                              scopeKey={`${threadId}:${row.message.id}`}
+                              previousUserText={previousUserTexts[item.index] ?? null}
+                              onQuote={appendQuoteToDraft}
+                              onReusePrompt={reusePromptInDraft}
+                            />
                           ) : row?.kind === "process" ? (
                             <ConversationProcess
                               row={row}
@@ -679,7 +1064,17 @@ export function Conversation({
             onDelete={state.removeQueuedMessage}
           />
         </div>
-        <div className={styles.composerFrame}>
+        <div className={styles.composerFrame} style={{ position: "relative" }}>
+          <SlashMenu
+            id="composer-slash-menu"
+            open={slashMenuOpen}
+            query={parsedSlash?.query ?? ""}
+            commands={slashCommands}
+            activeIndex={slashIndex}
+            onActiveIndexChange={setSlashIndex}
+            onSelect={handleSelectSlashCommand}
+            onDismiss={() => setSlashDismissedFor(draft)}
+          />
           <label className={styles.composerLabel} htmlFor="agent-composer">
             {t("发送给")} <strong style={{ color }}>{name}</strong>
             {selectedTask && <span>· {t("子 Agent 后续指令")}</span>}
@@ -689,9 +1084,27 @@ export function Conversation({
             title={t("描述任务，Enter 发送 · Shift+Enter 换行")}
             ref={composer}
             value={draft}
+            aria-controls={slashMenuOpen ? "composer-slash-menu" : undefined}
+            aria-expanded={slashMenuOpen || undefined}
             onChange={(event) => updateDraft(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (
+                handleSlashMenuKeyDown(event, {
+                  open: slashMenuOpen,
+                  items: matchedSlashCommands,
+                  activeIndex: slashIndex,
+                  onActiveIndexChange: setSlashIndex,
+                  onSelect: handleSelectSlashCommand,
+                  onDismiss: () => setSlashDismissedFor(draft),
+                })
+              ) {
+                return;
+              }
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !isComposingKeyEvent(event.nativeEvent)
+              ) {
                 event.preventDefault();
                 submit();
               }
@@ -822,6 +1235,72 @@ export function Conversation({
           )}
         </div>
       </div>
+      <Dialog.Root open={exportOpen} onOpenChange={setExportOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={styles.exportOverlay} />
+          <Dialog.Content className={styles.exportDialog}>
+            <Dialog.Title>{t("导出当前线程")}</Dialog.Title>
+            <Dialog.Description className={styles.exportDescription}>
+              {t("仅导出当前线程已确认的快照记录，在本地生成 Markdown 文件。")}
+            </Dialog.Description>
+            <div className={styles.exportOptions}>
+              <label className={styles.exportOption}>
+                <input
+                  type="checkbox"
+                  checked={exportIncludeReasoning}
+                  onChange={(event) => setExportIncludeReasoning(event.target.checked)}
+                />
+                <span>{t("包含公开思考摘要")}</span>
+              </label>
+              <label className={styles.exportOption}>
+                <input
+                  type="checkbox"
+                  checked={exportIncludeTools}
+                  onChange={(event) => setExportIncludeTools(event.target.checked)}
+                />
+                <span>{t("包含工具调用记录")}</span>
+              </label>
+            </div>
+            {exportPreview && (
+              <>
+                <div className={styles.exportWarnings} role="note">
+                  <ul>
+                    {exportPreview.warnings.map((warning) => (
+                      <li key={warning}>{t(warning)}</li>
+                    ))}
+                  </ul>
+                </div>
+                <p className={styles.exportMeta}>
+                  {exportPreview.filename} ·{" "}
+                  {t("{count} 条记录", { count: exportPreview.messageCount })}
+                </p>
+              </>
+            )}
+            <div className={styles.exportFooter}>
+              <button
+                type="button"
+                className={shared.secondaryButton}
+                onClick={() => setExportOpen(false)}
+              >
+                {t("取消")}
+              </button>
+              <button
+                type="button"
+                className={shared.button}
+                disabled={!exportPreview}
+                onClick={() => {
+                  if (!exportPreview) return;
+                  downloadMarkdownFile(exportPreview.filename, exportPreview.markdown);
+                  setExportOpen(false);
+                }}
+              >
+                <Download size={14} aria-hidden="true" />
+                {t("导出 Markdown")}
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </main>
   );
 }
