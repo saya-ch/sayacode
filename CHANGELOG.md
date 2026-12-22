@@ -1,5 +1,15 @@
 # 更新日志
 
+## 3.5.1（2026-12-22）
+
+- 工具设计与安全架构升级：
+  - **统一安全元数据与审批硬化**：新增 `src/sayacode/tools/metadata.py` 作为单一事实源，驱动审批策略、重试过滤与 `/api/threads/{thread_id}/tools`（`ToolView` 透出 `effect`、`read_only`、`destructive`、`workspace_scoped_auto`）；`workspace_auto` 新增受保护路径审批（`.git/`、`.sayacode/`、`.mcp.json`）及禁止删除工作区根目录；归一化 `_call_key` 默认参数；`ToolRetryMiddleware` 跳过确定性错误。
+  - **文件工具**：`read_file` / `write_file` / `search_replace` 支持显式 `encoding`（如 GBK）与 `expected_sha256` 乐观并发校验（目标不存在时拒绝）；`read_file` 增加 16 MiB 上限与二进制检测；`search_replace` 自动兼容 CRLF 并返回 `first_line` / `sha256`；新增原子批量编辑 `multi_edit`；`delete_file` 新增 `dry_run` 预览。
+  - **Shell 与后台命令**：补充 `stdout_truncated` / `stderr_truncated`、头尾预览与截断提示、`PYTHONIOENCODING=utf-8` 与宿主编码回退解码；系统提示注入 OS 与实际 Shell 说明；新增会话隔离的 `start_background_command`、`poll_background_command`、`stop_background_command`，支持按工作区清理及已完成任务滚动裁剪，且主动停止的命令不误报为工具失败。
+  - **检索、Git、代码分析与网页抓取**：`glob_search` / `grep_search` 修复 `Path.parts` 校验，新增 `exclude`、`context_lines`、`head_limit`，超限全文转存并准确汇报实际显示字符数；`git` 修复 `log` 忽略 `ref` 的问题、支持非根 `cwd` 相对路径、默认 `limit=25` 并新增 `staged`/`stat`/`blame`/`stash_list`/`worktree_list`/`reflog`；`list_symbols` 扩展 `.rs`/`.go`/`.java`、`include`/`parent`/`signature`/`truncated` 并排序 Python AST 回退；`analyze_project` 限制清单预览为 4000 字符；新增带 SSRF 防护（含 IPv4 映射 IPv6）、文本类型校验与编码回退的 `web_fetch`。
+  - **子 Agent、MCP、记忆、全局 Skill 与注释汉化**：新增 `list_tasks` / `task_cancel`，对 `task_delivery`/`task_status`/`task_wait` 大字段限流；同名 MCP 工具安全消歧且转存信息含文件名；`_output_failed` 识别 `ok: false` / `accepted: false`；`memory_tools` 改按名称索引；支持全局 `~/.agent/skills`、`~/.agents/skills` 与工作区 `.agent/skills`、`.agents/skills` 多目录发现与优先级覆盖；新增/修改工具模块的注释与文档字符串统一为简体中文。
+- 桌面端图标：采用 4× 超采样抗锯齿 20% 圆角处理，更新 `src-tauri/icons/` 下全部 15 个 PNG、`icon.ico` 及 `icon.icns`。
+
 ## 3.5.0（2026-12-22）
 
 - 前端体验升级（FE-01 至 FE-17），覆盖 Web 工作台与桌面端共用界面：
