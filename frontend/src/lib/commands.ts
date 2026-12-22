@@ -336,3 +336,25 @@ export function formatShortcut(spec: string, isMac = isMacPlatform()): string {
 export function isComposingKeyEvent(event: { isComposing?: boolean; keyCode?: number }): boolean {
   return Boolean(event.isComposing || event.keyCode === 229);
 }
+
+export function matchesShortcut(
+  event: {
+    key: string;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    shiftKey?: boolean;
+    altKey?: boolean;
+  },
+  spec: string,
+): boolean {
+  const parts = spec.split("+");
+  const needMod = parts.includes("Mod");
+  const needShift = parts.includes("Shift");
+  const needAlt = parts.includes("Alt");
+  const mainKey = parts[parts.length - 1] ?? "";
+  const hasMod = Boolean(event.ctrlKey || event.metaKey);
+  if (needMod !== hasMod) return false;
+  if (needShift !== Boolean(event.shiftKey)) return false;
+  if (needAlt !== Boolean(event.altKey)) return false;
+  return event.key.toLowerCase() === mainKey.toLowerCase();
+}

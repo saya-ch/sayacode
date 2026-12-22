@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Command,
   Plus,
   SquarePen,
   Settings,
@@ -30,6 +31,7 @@ interface SidebarProps {
   onClose: () => void;
   onNavigate: () => void;
   onSettings: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 function RenameForm({
@@ -83,7 +85,13 @@ function RenameForm({
   );
 }
 
-export function Sidebar({ state, onClose, onNavigate, onSettings }: SidebarProps) {
+export function Sidebar({
+  state,
+  onClose,
+  onNavigate,
+  onSettings,
+  onOpenCommandPalette,
+}: SidebarProps) {
   const { t, language } = useI18n();
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState(false);
@@ -393,6 +401,17 @@ export function Sidebar({ state, onClose, onNavigate, onSettings }: SidebarProps
           <Settings size={17} />
           {t("设置")}
         </button>
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            className={shared.iconButton}
+            onClick={onOpenCommandPalette}
+            aria-label={t("打开命令面板")}
+            title={t("打开命令面板")}
+          >
+            <Command size={16} />
+          </button>
+        )}
         <span
           className={styles.localTag}
           title={t(state.connection === "connected" ? "已连接本机运行时" : "正在重连事件流")}

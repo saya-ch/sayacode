@@ -1,4 +1,5 @@
 import type { AgentMessage } from "../api/types";
+import type { Translate } from "../i18n";
 
 export interface ExportMarkdownOptions {
   title: string;
@@ -7,7 +8,9 @@ export interface ExportMarkdownOptions {
   status?: string | null;
   includeReasoning?: boolean;
   includeTools?: boolean;
+  includeContextSummary?: boolean;
   exportedAt?: Date | string;
+  t?: Translate;
 }
 
 export interface ExportMarkdownResult {
@@ -20,33 +23,51 @@ export interface ExportMarkdownResult {
 }
 
 const ILLEGAL_FILENAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/g;
-const SECRET_PATTERNS: RegExp[] = [
-  /Bearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
-  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
-  /\b(?:api[_-]?key|access[_-]?token|csrf[_-]?token|auth[_-]?token|secret)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]{8,}["']?/gi,
-];
+const URL_TOKEN_PATTERN =
+  /([#?&](?:token|access[_-]?token|auth[_-]?token|api[_-]?key|apikey|csrf[_-]?token|client[_-]?secret|secret|password)=)([^&\s#"')>]+)/gi;
+const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]{12,}/gi;
+const SK_PATTERN = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
+const KV_SECRET_PATTERN =
+  /((?:["'])(?:api[_-]?key|access[_-]?token|csrf[_-]?token|auth[_-]?token|client[_-]?secret|secret|password|token)(?:["'])\s*[:=]\s*|\b(?:api[_-]?key|access[_-]?token|csrf[_-]?token|auth[_-]?token|client[_-]?secret|secret|password)\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s"',;)}]+)/gi;
+const UNQUOTED_TOKEN_KV_PATTERN =
+  /(\btoken\s*[:=]\s*)(["'][A-Za-z0-9._~+/=-]{12,}["']|(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{12,})/gi;
 
 export function redactSecrets(text: string): { text: string; redacted: boolean } {
   let result = text;
   let redacted = false;
-  for (const pattern of SECRET_PATTERNS) {
+
+  const replaceWith = (pattern: RegExp, replacer: (...args: string[]) => string) => {
     pattern.lastIndex = 0;
-    if (pattern.test(result)) {
+    result = result.replace(pattern, (...args) => {
       redacted = true;
-      pattern.lastIndex = 0;
-      result = result.replace(pattern, (match) => {
-        if (/^Bearer\s+/i.test(match)) return "Bearer [REDACTED]";
-        if (/^sk-/i.test(match)) return "sk-[REDACTED]";
-        const sep = match.indexOf("=") >= 0 ? "=" : ":";
-        return `${match.slice(0, match.indexOf(sep) + 1)} [REDACTED]`;
-      });
+      return replacer(...(args as string[]));
+    });
+  };
+
+  replaceWith(URL_TOKEN_PATTERN, (_match, prefix) => `${prefix}[REDACTED]`);
+  replaceWith(BEARER_PATTERN, () => "Bearer [REDACTED]");
+  replaceWith(SK_PATTERN, () => "sk-[REDACTED]");
+  replaceWith(KV_SECRET_PATTERN, (_match, prefix, value) => {
+    if (value === "[REDACTED]" || value === '"[REDACTED]"' || value === "'[REDACTED]'") {
+      redacted = false;
+      return _match;
     }
-  }
+    if (value.startsWith('"') && value.endsWith('"')) return `${prefix}"[REDACTED]"`;
+    if (value.startsWith("'") && value.endsWith("'")) return `${prefix}'[REDACTED]'`;
+    return `${prefix}[REDACTED]`;
+  });
+  replaceWith(UNQUOTED_TOKEN_KV_PATTERN, (_match, prefix, value) => {
+    if (value.startsWith('"') && value.endsWith('"')) return `${prefix}"[REDACTED]"`;
+    if (value.startsWith("'") && value.endsWith("'")) return `${prefix}'[REDACTED]'`;
+    return `${prefix}[REDACTED]`;
+  });
+
   return { text: result, redacted };
 }
 
 export function sanitizeExportFilename(title: string, fallback = "sayacode-thread"): string {
-  const cleaned = title
+  const redacted = redactSecrets(title).text;
+  const cleaned = redacted
     .replace(ILLEGAL_FILENAME_CHARS, " ")
     .replace(/\s+/g, " ")
     .replace(/^[.\s]+|[.\s]+$/g, "")
@@ -76,69 +97,75 @@ export function buildThreadMarkdownExport({
   status,
   includeReasoning = false,
   includeTools = false,
+  includeContextSummary = false,
   exportedAt = new Date(),
+  t = (key) => key,
 }: ExportMarkdownOptions): ExportMarkdownResult {
   const hasCompactedHistory = messages.some((msg) => msg.role === "context_summary");
   const isRunning = status === "running" || status === "stopping";
   const warnings: string[] = [];
 
   if (hasCompactedHistory) {
-    warnings.push("该会话已压缩历史，仅导出当前可见记录。");
+    warnings.push(t("该会话已压缩历史，仅导出当前可见记录。"));
   }
   if (isRunning) {
-    warnings.push("当前线程仍在运行，未完成的流式片段未包含在导出中。");
+    warnings.push(t("当前线程仍在运行，未完成的流式片段未包含在导出中。"));
   }
-  warnings.push("导出前请检查正文中是否包含您自行输入的敏感信息。");
+  warnings.push(t("导出前请检查正文中是否包含您自行输入的敏感信息。"));
 
   const exportedAtText =
     exportedAt instanceof Date
       ? exportedAt.toISOString()
       : (formatTimestamp(exportedAt) ?? new Date().toISOString());
 
+  const redactedTitle = redactSecrets(title.trim()).text || t("未命名会话");
   const sections: string[] = [];
   let messageCount = 0;
 
-  sections.push(`# ${title.trim() || "未命名会话"}`);
-  sections.push(`- 线程 ID: \`${threadId}\``);
-  sections.push(`- 导出时间: ${exportedAtText}`);
+  sections.push(`# ${redactedTitle}`);
+  sections.push(`- ${t("线程 ID")}: \`${redactSecrets(threadId).text}\``);
+  sections.push(`- ${t("导出时间")}: ${exportedAtText}`);
   if (hasCompactedHistory) {
-    sections.push(`- 说明: 该会话已压缩历史，仅导出当前可见记录。`);
+    sections.push(`- ${t("说明")}: ${t("该会话已压缩历史，仅导出当前可见记录。")}`);
   }
   if (isRunning) {
-    sections.push(`- 说明: 当前线程仍在运行，未完成的流式片段未包含。`);
+    sections.push(`- ${t("说明")}: ${t("当前线程仍在运行，未完成的流式片段未包含在导出中。")}`);
   }
 
   for (const message of messages) {
     if (message.role === "system") continue;
+    // Skip unconfirmed optimistic pending projections created before server acknowledgement.
+    if (message.id?.startsWith("pending-")) continue;
     if (message.role === "tool" && !includeTools) continue;
+    if (message.role === "context_summary" && !includeContextSummary) continue;
 
     const time = formatTimestamp(message.created_at);
     const timeSuffix = time ? ` (${time})` : "";
 
     if (message.role === "context_summary") {
       const cleaned = redactSecrets(message.text).text;
-      sections.push(`\n## 上下文摘要${timeSuffix}\n\n${cleaned.trim()}`);
+      sections.push(`\n## ${t("上下文摘要")}${timeSuffix}\n\n${cleaned.trim()}`);
       messageCount += 1;
       continue;
     }
 
     if (message.role === "human" || message.role === "user") {
       const cleaned = redactSecrets(message.text).text;
-      sections.push(`\n## 用户${timeSuffix}\n\n${cleaned}`);
+      sections.push(`\n## ${t("用户")}${timeSuffix}\n\n${cleaned}`);
       messageCount += 1;
       continue;
     }
 
     if (message.role === "agent_inbox") {
       const cleaned = redactSecrets(message.text).text;
-      sections.push(`\n## 子 Agent 通知${timeSuffix}\n\n${cleaned}`);
+      sections.push(`\n## ${t("子 Agent 通知")}${timeSuffix}\n\n${cleaned}`);
       messageCount += 1;
       continue;
     }
 
     if (message.role === "tool") {
-      const toolLabel = message.tool_name || "tool";
-      const bodyParts: string[] = [`\n### 工具记录: \`${toolLabel}\`${timeSuffix}`];
+      const toolLabel = redactSecrets(message.tool_name || "tool").text;
+      const bodyParts: string[] = [`\n### ${t("工具记录")}: \`${toolLabel}\`${timeSuffix}`];
       if (message.tool_input && Object.keys(message.tool_input).length > 0) {
         const inputJson = redactSecrets(JSON.stringify(message.tool_input, null, 2)).text;
         const fence = safeFence(inputJson);
@@ -160,7 +187,7 @@ export function buildThreadMarkdownExport({
       const hasSummary = Boolean(includeReasoning && message.reasoning_summary?.trim());
       if (!hasText && !hasSummary) continue;
 
-      const label = message.agent_name?.trim() || "助手";
+      const label = redactSecrets(message.agent_name?.trim() || "").text || t("助手");
       parts.push(`\n## ${label}${timeSuffix}`);
 
       if (hasSummary && message.reasoning_summary) {
@@ -169,7 +196,7 @@ export function buildThreadMarkdownExport({
           .split("\n")
           .map((line) => (line ? `> ${line}` : ">"))
           .join("\n");
-        parts.push(`\n**思考摘要**\n\n${quoted}`);
+        parts.push(`\n**${t("思考摘要")}**\n\n${quoted}`);
       }
       if (hasText) {
         parts.push(`\n${redactSecrets(message.text).text}`);
@@ -180,7 +207,7 @@ export function buildThreadMarkdownExport({
   }
 
   return {
-    filename: sanitizeExportFilename(title),
+    filename: sanitizeExportFilename(redactedTitle),
     markdown: `${sections.join("\n").trim()}\n`,
     warnings,
     messageCount,

@@ -10,6 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { X } from "lucide-react";
 import type { StatusResponse } from "./api/types";
 import { useWorkspace, type WorkspaceState } from "./state/useWorkspace";
@@ -45,7 +46,14 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
 import { Conversation } from "./components/Conversation";
 import { Inspector } from "./components/Inspector";
-import { isComposingKeyEvent, resolveCommands, type ResolvedCommand } from "./lib/commands";
+import {
+  isComposingKeyEvent,
+  matchesShortcut,
+  resolveCommands,
+  SHORTCUTS,
+  type ResolvedCommand,
+} from "./lib/commands";
+import { canEditThreadContext } from "./lib/threadContext";
 import type { ProductTab } from "./products/ProductDialog";
 import shared from "./styles/shared.module.css";
 import styles from "./App.module.css";
@@ -138,13 +146,19 @@ function AppLayout({ state }: { state: WorkspaceState }) {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [compactConfirmOpen, setCompactConfirmOpen] = useState(false);
   const [products, setProducts] = useState<ProductTab | null>(null);
   const [exportTrigger, setExportTrigger] = useState(0);
   const [requestedView, setRequestedView] = useState<{
     view: "chat" | "trajectory";
     seq: number;
   } | null>(null);
-  const [promptInsert, setPromptInsert] = useState<{ text: string; seq: number } | null>(null);
+  const [promptInsert, setPromptInsert] = useState<{
+    text: string;
+    seq: number;
+    workspaceId?: string | null;
+    threadId?: string | null;
+  } | null>(null);
   const actionSeq = useRef(0);
   const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
   const [dragging, setDragging] = useState<ResizeSide | null>(null);
@@ -245,6 +259,7 @@ function AppLayout({ state }: { state: WorkspaceState }) {
       setSidebarOpen((open) => !open);
     }
   }, [viewportWidth, collapsed, updateLayout]);
+  const canCompactThread = canEditThreadContext(state);
   const resolvedCommands = useMemo(() => {
     const status = state.snapshot?.status ?? "idle";
     const runActive = status === "running" || status === "stopping";
@@ -253,9 +268,7 @@ function AppLayout({ state }: { state: WorkspaceState }) {
       hasThread: Boolean(state.threadId),
       hasMessages: Boolean(state.snapshot?.messages?.length),
       hasPendingApproval: Boolean(state.snapshot?.pending_approval),
-      canCompact: Boolean(
-        state.threadId && !state.busy && !runActive && !state.snapshot?.pending_approval,
-      ),
+      canCompact: canCompactThread,
       isBusy: state.busy || runActive,
     });
   }, [
@@ -264,6 +277,7 @@ function AppLayout({ state }: { state: WorkspaceState }) {
     state.snapshot?.messages?.length,
     state.snapshot?.pending_approval,
     state.snapshot?.status,
+    canCompactThread,
     state.busy,
   ]);
   const executeCommand = useCallback(
@@ -271,7 +285,12 @@ function AppLayout({ state }: { state: WorkspaceState }) {
       if (command.disabled) return;
       if (command.promptTemplateKey) {
         actionSeq.current += 1;
-        setPromptInsert({ text: t(command.promptTemplateKey), seq: actionSeq.current });
+        setPromptInsert({
+          text: t(command.promptTemplateKey),
+          seq: actionSeq.current,
+          workspaceId: state.workspaceId,
+          threadId: state.threadId,
+        });
         return;
       }
       switch (command.id) {
@@ -308,7 +327,9 @@ function AppLayout({ state }: { state: WorkspaceState }) {
           setProducts("global");
           break;
         case "compact":
-          setProducts("session");
+          if (canEditThreadContext(state)) {
+            setCompactConfirmOpen(true);
+          }
           break;
         case "theme":
           setProducts("appearance");
@@ -325,39 +346,45 @@ function AppLayout({ state }: { state: WorkspaceState }) {
   );
   useEffect(() => {
     function handleGlobalShortcuts(event: KeyboardEvent) {
-      if (isComposingKeyEvent(event)) return;
+      if (event.repeat || isComposingKeyEvent(event)) return;
       if (
         products ||
         approvalOpen ||
         paletteOpen ||
-        document.querySelector('[data-state="open"][role="dialog"]')
+        compactConfirmOpen ||
+        document.querySelector(
+          '[data-state="open"][role="dialog"], [data-state="open"][role="alertdialog"]',
+        )
       ) {
         return;
       }
-      const mod = (event.ctrlKey || event.metaKey) && !event.altKey;
-      if (!mod) return;
-      const key = event.key.toLowerCase();
-      if (key === "k" && !event.shiftKey) {
-        event.preventDefault();
-        openSidebar();
-        requestAnimationFrame(() => sidebarSlot.current?.querySelector("input")?.focus());
-      } else if (key === "p" && event.shiftKey) {
-        event.preventDefault();
-        setPaletteOpen(true);
-      } else if (key === "b" && !event.shiftKey) {
-        event.preventDefault();
-        toggleSidebar();
-      } else if (event.key === "," && !event.shiftKey) {
-        event.preventDefault();
-        setProducts("global");
-      } else if (event.key === "/" && !event.shiftKey) {
-        event.preventDefault();
-        setProducts("shortcuts");
+      const match = SHORTCUTS.find(
+        (item) => item.spec.includes("Mod+") && matchesShortcut(event, item.spec),
+      );
+      if (!match) return;
+      event.preventDefault();
+      switch (match.id) {
+        case "search":
+          openSidebar();
+          requestAnimationFrame(() => sidebarSlot.current?.querySelector("input")?.focus());
+          break;
+        case "palette":
+          setPaletteOpen(true);
+          break;
+        case "sidebar":
+          toggleSidebar();
+          break;
+        case "settings":
+          setProducts("global");
+          break;
+        case "help":
+          setProducts("shortcuts");
+          break;
       }
     }
     window.addEventListener("keydown", handleGlobalShortcuts);
     return () => window.removeEventListener("keydown", handleGlobalShortcuts);
-  }, [openSidebar, toggleSidebar, products, approvalOpen, paletteOpen]);
+  }, [openSidebar, toggleSidebar, products, approvalOpen, paletteOpen, compactConfirmOpen]);
   const showSidebar = viewportWidth > 900 ? !collapsed : sidebarOpen;
   const showInspector = viewportWidth > 1180 ? docked : inspectorOpen;
   const desktopSidebar = viewportWidth > 900 && !collapsed;
@@ -512,6 +539,10 @@ function AppLayout({ state }: { state: WorkspaceState }) {
           <Sidebar
             state={state}
             onClose={closeSidebar}
+            onOpenCommandPalette={() => {
+              if (viewportWidth <= 900) setSidebarOpen(false);
+              setPaletteOpen(true);
+            }}
             onSettings={() => {
               if (viewportWidth <= 900) setSidebarOpen(false);
               setProducts("global");
@@ -555,6 +586,7 @@ function AppLayout({ state }: { state: WorkspaceState }) {
           }}
           onOpenApproval={() => setApprovalOpen(true)}
           onOpenProducts={(tab) => setProducts(tab ?? (state.threadId ? "thread" : "global"))}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
           onExecuteCommand={executeCommand}
           exportTrigger={exportTrigger}
           requestedView={requestedView}
@@ -631,6 +663,61 @@ function AppLayout({ state }: { state: WorkspaceState }) {
         onClose={() => setApprovalOpen(false)}
         onSubmit={state.approve}
       />
+      <AlertDialog.Root open={compactConfirmOpen} onOpenChange={setCompactConfirmOpen}>
+        <AlertDialog.Portal>
+          <AlertDialog.Overlay className={styles.scrim} style={{ display: "block", zIndex: 40 }} />
+          <AlertDialog.Content
+            style={{
+              position: "fixed",
+              zIndex: 41,
+              top: "50%",
+              left: "50%",
+              transform: "translate(-50%, -50%)",
+              width: "min(calc(100vw - 28px), 420px)",
+              padding: "20px",
+              borderRadius: "12px",
+              border: "1px solid var(--border-strong)",
+              background: "var(--surface-panel)",
+              color: "var(--text)",
+              boxShadow: "0 20px 60px var(--shadow-color)",
+            }}
+          >
+            <AlertDialog.Title style={{ margin: "0 0 8px", fontSize: "16px" }}>
+              {t("确认压缩上下文")}
+            </AlertDialog.Title>
+            <AlertDialog.Description
+              style={{
+                margin: "0 0 18px",
+                fontSize: "13px",
+                color: "var(--text-muted)",
+                lineHeight: 1.6,
+              }}
+            >
+              {t("将整理当前线程较早的消息为摘要，不会修改草稿。")}
+            </AlertDialog.Description>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <AlertDialog.Cancel asChild>
+                <button type="button" className={shared.secondaryButton}>
+                  {t("取消")}
+                </button>
+              </AlertDialog.Cancel>
+              <AlertDialog.Action asChild>
+                <button
+                  type="button"
+                  className={shared.button}
+                  disabled={!canCompactThread}
+                  onClick={() => {
+                    if (!canEditThreadContext(state)) return;
+                    void state.compactCurrent().catch(() => {});
+                  }}
+                >
+                  {t("确认压缩")}
+                </button>
+              </AlertDialog.Action>
+            </div>
+          </AlertDialog.Content>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
       {products && (
         <Suspense fallback={null}>
           <ProductDialog

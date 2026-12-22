@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   CornerUpLeft,
+  Command,
   Download,
   FolderClosed,
   Activity,
@@ -78,10 +79,16 @@ interface ConversationProps {
   onOpenInspector: () => void;
   onOpenApproval: () => void;
   onOpenProducts: (tab?: "models" | "thread" | "global") => void;
+  onOpenCommandPalette?: () => void;
   onExecuteCommand?: (command: ResolvedCommand) => void;
   exportTrigger?: number;
   requestedView?: { view: "chat" | "trajectory"; seq: number } | null;
-  promptInsert?: { text: string; seq: number } | null;
+  promptInsert?: {
+    text: string;
+    seq: number;
+    workspaceId?: string | null;
+    threadId?: string | null;
+  } | null;
 }
 
 function useNow(active: boolean): number {
@@ -362,6 +369,7 @@ export function Conversation({
   onOpenInspector,
   onOpenApproval,
   onOpenProducts,
+  onOpenCommandPalette,
   onExecuteCommand,
   exportTrigger,
   requestedView,
@@ -373,7 +381,9 @@ export function Conversation({
   const [exportOpen, setExportOpen] = useState(false);
   const [exportIncludeReasoning, setExportIncludeReasoning] = useState(false);
   const [exportIncludeTools, setExportIncludeTools] = useState(false);
+  const [exportIncludeSummary, setExportIncludeSummary] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [draftMemoryOnly, setDraftMemoryOnly] = useState(false);
   const draftVersions = useRef<Record<string, number>>({});
   const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -474,21 +484,77 @@ export function Conversation({
     }
   }, [requestedView]);
 
-  // Respond to external prompt template insertions from CommandPalette
+  // Reset sensitive export options when switching threads or closing the dialog.
+  useEffect(() => {
+    setExportIncludeReasoning(false);
+    setExportIncludeTools(false);
+    setExportIncludeSummary(false);
+  }, [threadId]);
+
+  const handleExportOpenChange = (nextOpen: boolean) => {
+    setExportOpen(nextOpen);
+    if (!nextOpen) {
+      setExportIncludeReasoning(false);
+      setExportIncludeTools(false);
+      setExportIncludeSummary(false);
+    }
+  };
+
+  // Respond to external prompt template insertions from CommandPalette without overwriting draft.
   const lastPromptSeq = useRef(promptInsert?.seq ?? 0);
   useEffect(() => {
-    if (promptInsert && promptInsert.seq !== lastPromptSeq.current && threadId && draftMapKey) {
-      lastPromptSeq.current = promptInsert.seq;
-      const next = promptInsert.text;
+    if (!promptInsert || promptInsert.seq === lastPromptSeq.current || !threadId || !draftMapKey) {
+      return;
+    }
+    if (
+      (promptInsert.threadId !== undefined && promptInsert.threadId !== threadId) ||
+      (promptInsert.workspaceId !== undefined && promptInsert.workspaceId !== workspaceId)
+    ) {
+      return;
+    }
+    lastPromptSeq.current = promptInsert.seq;
+    const area = composer.current;
+    const template = promptInsert.text;
+    let nextCursor: number | null = null;
+    retryIds.current.delete(threadId);
+    setDrafts((current) => {
+      const existing =
+        current[draftMapKey] ?? (workspaceId ? (readDraft(workspaceId, threadId)?.text ?? "") : "");
+      let next: string;
+      if (
+        area &&
+        document.activeElement === area &&
+        typeof area.selectionStart === "number" &&
+        typeof area.selectionEnd === "number"
+      ) {
+        const start = area.selectionStart;
+        const end = area.selectionEnd;
+        const before = existing.slice(0, start);
+        const after = existing.slice(end);
+        const sepBefore = before.length > 0 && !/\s$/.test(before) ? "\n\n" : "";
+        const sepAfter = after.length > 0 && !/^\s/.test(after) ? "\n\n" : "";
+        next = `${before}${sepBefore}${template}${sepAfter}${after}`;
+        nextCursor = before.length + sepBefore.length + template.length;
+      } else {
+        next = existing.trim() ? `${existing.trimEnd()}\n\n${template}` : template;
+        nextCursor = next.length;
+      }
       if (workspaceId) {
         const saved = saveDraft(workspaceId, threadId, next);
         draftVersions.current[draftMapKey] = saved.version;
+        setDraftMemoryOnly(!saved.persisted && next !== "");
       }
-      retryIds.current.delete(threadId);
-      setDrafts((current) => ({ ...current, [draftMapKey]: next }));
-      setSlashDismissedFor(null);
-      window.requestAnimationFrame(() => composer.current?.focus());
-    }
+      return { ...current, [draftMapKey]: next };
+    });
+    setSlashDismissedFor(null);
+    window.requestAnimationFrame(() => {
+      const el = composer.current;
+      if (!el) return;
+      el.focus();
+      if (nextCursor !== null) {
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
   }, [promptInsert, threadId, workspaceId, draftMapKey]);
   const canSteerQueue =
     !["paused", "stopping", "stopped", "interrupted"].includes(currentStatus) &&
@@ -539,6 +605,7 @@ export function Conversation({
     if (workspaceId) {
       const saved = saveDraft(workspaceId, threadId, value);
       draftVersions.current[draftMapKey] = saved.version;
+      setDraftMemoryOnly(!saved.persisted && value !== "");
     }
     setDrafts((current) => ({ ...current, [draftMapKey]: value }));
   };
@@ -617,11 +684,14 @@ export function Conversation({
       status: state.snapshot.status,
       includeReasoning: exportIncludeReasoning,
       includeTools: exportIncludeTools,
+      includeContextSummary: exportIncludeSummary,
+      t,
     });
   }, [
     exportOpen,
     exportIncludeReasoning,
     exportIncludeTools,
+    exportIncludeSummary,
     name,
     selectedTask,
     state.snapshot,
@@ -702,6 +772,14 @@ export function Conversation({
 
   const submit = () => {
     if (!threadId || !draftMapKey || submittingThreads.current.has(threadId)) return;
+    if (slashMenuOpen && matchedSlashCommands.length > 0) {
+      const clamped = Math.min(Math.max(slashIndex, 0), matchedSlashCommands.length - 1);
+      const current = matchedSlashCommands[clamped];
+      if (current && !current.disabled) {
+        handleSelectSlashCommand(current);
+      }
+      return;
+    }
     const text = draft.trim();
     if ((!text && !attachments.length) || !canSend) return;
     const ownerWorkspace = workspaceId;
@@ -876,13 +954,24 @@ export function Conversation({
               )}
             </span>
           )}
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className={shared.iconButton}
+              aria-label={t("打开命令面板")}
+              title={t("打开命令面板")}
+              onClick={onOpenCommandPalette}
+            >
+              <Command size={17} />
+            </button>
+          )}
           {state.snapshot && (
             <button
               type="button"
               className={shared.iconButton}
               aria-label={t("导出当前线程")}
               title={t("导出当前线程")}
-              onClick={() => setExportOpen(true)}
+              onClick={() => handleExportOpenChange(true)}
             >
               <Download size={17} />
             </button>
@@ -1125,6 +1214,11 @@ export function Conversation({
             disabled={!state.threadId || submitting}
             rows={2}
           />
+          {draftMemoryOnly && (
+            <p className={styles.uploadStatus} role="status">
+              {t("草稿当前仅保存在内存中，刷新页面后可能丢失。")}
+            </p>
+          )}
           {uploading && (
             <p className={styles.uploadStatus} role="status">
               {t("正在上传文件…")}
@@ -1235,7 +1329,7 @@ export function Conversation({
           )}
         </div>
       </div>
-      <Dialog.Root open={exportOpen} onOpenChange={setExportOpen}>
+      <Dialog.Root open={exportOpen} onOpenChange={handleExportOpenChange}>
         <Dialog.Portal>
           <Dialog.Overlay className={styles.exportOverlay} />
           <Dialog.Content className={styles.exportDialog}>
@@ -1260,13 +1354,21 @@ export function Conversation({
                 />
                 <span>{t("包含工具调用记录")}</span>
               </label>
+              <label className={styles.exportOption}>
+                <input
+                  type="checkbox"
+                  checked={exportIncludeSummary}
+                  onChange={(event) => setExportIncludeSummary(event.target.checked)}
+                />
+                <span>{t("包含上下文摘要")}</span>
+              </label>
             </div>
             {exportPreview && (
               <>
                 <div className={styles.exportWarnings} role="note">
                   <ul>
                     {exportPreview.warnings.map((warning) => (
-                      <li key={warning}>{t(warning)}</li>
+                      <li key={warning}>{warning}</li>
                     ))}
                   </ul>
                 </div>

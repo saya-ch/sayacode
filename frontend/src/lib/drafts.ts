@@ -9,8 +9,19 @@ export interface DraftRecord {
   updatedAt: number;
 }
 
+interface MemoryDraftEntry extends DraftRecord {
+  deleted?: boolean;
+}
+
 export interface SaveDraftResult extends DraftRecord {
   persisted: boolean;
+}
+
+export interface SetModeResult {
+  ok: boolean;
+  mode: DraftStorageMode;
+  migrated: number;
+  failed: number;
 }
 
 export interface DraftStoreOptions {
@@ -21,7 +32,7 @@ export interface DraftStoreOptions {
 
 export interface DraftStore {
   getMode: (preferenceStorage?: Storage | null) => DraftStorageMode;
-  setMode: (mode: DraftStorageMode, options?: DraftStoreOptions) => void;
+  setMode: (mode: DraftStorageMode, options?: DraftStoreOptions) => SetModeResult;
   read: (workspaceId: string, threadId: string, options?: DraftStoreOptions) => DraftRecord | null;
   save: (
     workspaceId: string,
@@ -130,7 +141,7 @@ function writeToStorage(storage: Storage | null, key: string, record: DraftRecor
 }
 
 export function createDraftStore(): DraftStore {
-  const memory = new Map<string, DraftRecord>();
+  const memory = new Map<string, MemoryDraftEntry>();
   const versions = new Map<string, number>();
 
   function getMode(preferenceStorage?: Storage | null): DraftStorageMode {
@@ -160,17 +171,23 @@ export function createDraftStore(): DraftStore {
     const key = draftKey(workspaceId, threadId);
     const storage = resolveStorage(options);
     const result = readFromStorage(storage, key);
-    if (result.ok) {
-      if (result.record) {
-        const known = versions.get(key) ?? 0;
-        if (result.record.version > known) versions.set(key, result.record.version);
-        return result.record;
+    const mem = memory.get(key) ?? null;
+
+    if (result.ok && result.record) {
+      if (mem && mem.version >= result.record.version) {
+        if (mem.version > (versions.get(key) ?? 0)) versions.set(key, mem.version);
+        return mem.deleted
+          ? null
+          : { text: mem.text, version: mem.version, updatedAt: mem.updatedAt };
       }
-      // If storage is readable and has no key, fall back to memory only when a previous
-      // write failed to persist into this storage.
-      return memory.get(key) ?? null;
+      const known = versions.get(key) ?? 0;
+      if (result.record.version > known) versions.set(key, result.record.version);
+      return result.record;
     }
-    return memory.get(key) ?? null;
+
+    if (!mem) return null;
+    if (mem.version > (versions.get(key) ?? 0)) versions.set(key, mem.version);
+    return mem.deleted ? null : { text: mem.text, version: mem.version, updatedAt: mem.updatedAt };
   }
 
   function save(
@@ -187,8 +204,12 @@ export function createDraftStore(): DraftStore {
     versions.set(key, nextVersion);
 
     if (text === "") {
-      memory.delete(key);
       const removed = removeFromStorage(storage, key);
+      if (removed) {
+        memory.delete(key);
+      } else {
+        memory.set(key, { text: "", version: nextVersion, updatedAt, deleted: true });
+      }
       return { text: "", version: nextVersion, updatedAt, persisted: removed };
     }
 
@@ -204,8 +225,15 @@ export function createDraftStore(): DraftStore {
 
   function clear(workspaceId: string, threadId: string, options?: DraftStoreOptions): void {
     const key = draftKey(workspaceId, threadId);
-    memory.delete(key);
-    removeFromStorage(resolveStorage(options), key);
+    const existing = read(workspaceId, threadId, options);
+    const nextVersion = Math.max(versions.get(key) ?? 0, existing?.version ?? 0) + 1;
+    versions.set(key, nextVersion);
+    const removed = removeFromStorage(resolveStorage(options), key);
+    if (removed) {
+      memory.delete(key);
+    } else {
+      memory.set(key, { text: "", version: nextVersion, updatedAt: Date.now(), deleted: true });
+    }
   }
 
   function clearIfVersion(
@@ -222,7 +250,7 @@ export function createDraftStore(): DraftStore {
 
   function clearWorkspace(workspaceId: string, options?: DraftStoreOptions): void {
     const prefix = workspaceDraftPrefix(workspaceId);
-    for (const key of memory.keys()) {
+    for (const key of [...memory.keys()]) {
       if (key.startsWith(prefix)) memory.delete(key);
     }
     const storage = resolveStorage(options);
@@ -254,35 +282,99 @@ export function createDraftStore(): DraftStore {
     }
   }
 
-  function setMode(nextMode: DraftStorageMode, options?: DraftStoreOptions): void {
-    const prevMode = getMode(options?.preferenceStorage);
+  function setMode(nextMode: DraftStorageMode, options?: DraftStoreOptions): SetModeResult {
     const prefStore =
       options?.preferenceStorage !== undefined
         ? options.preferenceStorage
         : resolveBrowserStorage("local");
+    const prevMode = getMode(prefStore);
+    if (prevMode === nextMode) {
+      return { ok: true, mode: prevMode, migrated: 0, failed: 0 };
+    }
+
+    const prevStorage = resolveBrowserStorage(prevMode);
+    const nextStorage = resolveBrowserStorage(nextMode);
+    let keys: string[] = [];
+    if (prevStorage) {
+      try {
+        keys = collectKeysWithPrefix(prevStorage, DRAFT_PREFIX);
+      } catch {
+        return { ok: false, mode: prevMode, migrated: 0, failed: 1 };
+      }
+    }
+
+    if (keys.length > 0 && !nextStorage) {
+      return { ok: false, mode: prevMode, migrated: 0, failed: keys.length };
+    }
+
+    let migrated = 0;
+    let failed = 0;
+    const toRemoveFromSource: string[] = [];
+
+    if (prevStorage && nextStorage) {
+      for (const key of keys) {
+        let parsed: DraftRecord | null = null;
+        try {
+          parsed = parseDraftRecord(prevStorage.getItem(key));
+        } catch {
+          failed += 1;
+          continue;
+        }
+        if (!parsed) {
+          toRemoveFromSource.push(key);
+          continue;
+        }
+        // Check for existing destination record with a strictly newer version to avoid overwriting.
+        const destExisting = readFromStorage(nextStorage, key);
+        if (
+          destExisting.ok &&
+          destExisting.record &&
+          destExisting.record.version > parsed.version
+        ) {
+          toRemoveFromSource.push(key);
+          migrated += 1;
+          continue;
+        }
+        const wrote = writeToStorage(nextStorage, key, parsed);
+        if (!wrote) {
+          failed += 1;
+          continue;
+        }
+        const verify = readFromStorage(nextStorage, key);
+        if (
+          !verify.ok ||
+          !verify.record ||
+          verify.record.version !== parsed.version ||
+          verify.record.text !== parsed.text
+        ) {
+          failed += 1;
+          continue;
+        }
+        toRemoveFromSource.push(key);
+        migrated += 1;
+      }
+    }
+
+    // Only switch mode and remove source keys after every draft is written & verified in destination.
+    if (failed > 0) {
+      return { ok: false, mode: prevMode, migrated, failed };
+    }
+
     if (prefStore) {
       try {
         prefStore.setItem(DRAFT_MODE_KEY, nextMode);
       } catch {
-        // 忽略存储写入异常。
+        return { ok: false, mode: prevMode, migrated, failed: 1 };
       }
     }
-    if (prevMode === nextMode) return;
-    const prevStorage = resolveBrowserStorage(prevMode);
-    const nextStorage = resolveBrowserStorage(nextMode);
-    if (!prevStorage) return;
-    try {
-      const keys = collectKeysWithPrefix(prevStorage, DRAFT_PREFIX);
-      for (const key of keys) {
-        const parsed = parseDraftRecord(prevStorage.getItem(key));
-        if (parsed && nextStorage) {
-          writeToStorage(nextStorage, key, parsed);
-        }
-        prevStorage.removeItem(key);
+
+    if (prevStorage) {
+      for (const key of toRemoveFromSource) {
+        removeFromStorage(prevStorage, key);
       }
-    } catch {
-      // 忽略迁移异常，保留现有可用数据。
     }
+
+    return { ok: true, mode: nextMode, migrated, failed: 0 };
   }
 
   return {

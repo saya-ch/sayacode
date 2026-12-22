@@ -447,6 +447,12 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
     setCleaning(false);
   }, [taskId, state.sessionId]);
 
+  useEffect(() => {
+    if (worktreeChanged) {
+      setConfirming(false);
+    }
+  }, [worktreeChanged, currentSignature]);
+
   const loadDiff = useCallback(
     (target: Task) => {
       const requestedTaskId = target.id;
@@ -487,7 +493,13 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
     !chosen.unconfirmed_effects;
 
   const applyDisabled =
-    state.busy || loadingDiff || loadError != null || diff == null || !diffDoc || diffDoc.isEmpty;
+    state.busy ||
+    loadingDiff ||
+    loadError != null ||
+    diff == null ||
+    !diffDoc ||
+    diffDoc.isEmpty ||
+    worktreeChanged;
 
   return (
     <div className={styles.panelScroll}>
@@ -548,12 +560,14 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
                   "应用操作以整份交付补丁为单位执行；筛选或预览单个文件不会缩小应用范围。前端无法保证审阅后工作树未被外部修改。",
                 )}
               </p>
-              {confirming ? (
+              {worktreeChanged && (
+                <p className={styles.deliveryCaveat} role="alert">
+                  {t("工作树已变化，旧差异预览已失效，请重新加载差异后再审阅。")}
+                </p>
+              )}
+              {confirming && !worktreeChanged ? (
                 <div className={styles.confirmRow}>
-                  <p>
-                    {t("确定应用全部变更到主工作区？发生冲突时不会部分应用。")}
-                    {worktreeChanged && ` ${t("检测到工作树已变化，建议先重新加载差异。")}`}
-                  </p>
+                  <p>{t("确定应用全部变更到主工作区？发生冲突时不会部分应用。")}</p>
                   <button
                     className={`${shared.ghostButton} ${shared.small}`}
                     onClick={() => setConfirming(false)}
@@ -565,6 +579,14 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
                     disabled={applyDisabled}
                     onClick={() => {
                       const targetId = chosen.id;
+                      if (
+                        applyDisabled ||
+                        loadedSignature === null ||
+                        taskSignature(chosen) !== loadedSignature
+                      ) {
+                        setConfirming(false);
+                        return;
+                      }
                       void state
                         .taskAction(targetId, "apply")
                         .then(() => {
@@ -581,7 +603,10 @@ function ChangesPanel({ state }: Pick<InspectorProps, "state">) {
                 <button
                   className={shared.button}
                   disabled={applyDisabled}
-                  onClick={() => setConfirming(true)}
+                  onClick={() => {
+                    if (applyDisabled) return;
+                    setConfirming(true);
+                  }}
                 >
                   {t("应用全部变更")}
                 </button>

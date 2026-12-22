@@ -941,7 +941,35 @@ const english: Record<string, string> = {
     "Apply all changes to the main workspace? A conflict will not partially apply them.",
   "检测到工作树已变化，建议先重新加载差异。":
     "Worktree changes detected; consider reloading the diff first.",
+  "工作树已变化，旧差异预览已失效，请重新加载差异后再审阅。":
+    "Worktree has changed; the previous diff preview is stale. Reload the diff before reviewing.",
   应用全部变更: "Apply all changes",
+  // Rework R1-R6 & FE-08/10/11/12/16
+  包含上下文摘要: "Include context summary",
+  "线程 ID": "Thread ID",
+  导出时间: "Exported at",
+  说明: "Note",
+  工具记录: "Tool record",
+  "草稿当前仅保存在内存中，刷新页面后可能丢失。":
+    "Draft is stored in memory only and may be lost on refresh.",
+  确认压缩上下文: "Confirm context compaction",
+  "将整理当前线程较早的消息为摘要，不会修改草稿。":
+    "Older messages in this thread will be summarized. Your draft will not be modified.",
+  确认压缩: "Compact now",
+  草稿存储: "Draft storage",
+  "默认仅保存在当前标签页；开启长期保留后仍仅在同一访问地址下生效，随机端口重启不会跨地址恢复。":
+    "Stored in the current tab by default. Persistent mode stays scoped to the same origin and does not carry across random-port restarts.",
+  "仅当前标签页（默认）": "Current tab only (default)",
+  关闭后保留: "Keep across browser restarts",
+  清除全部草稿: "Clear all drafts",
+  清除草稿: "Clear drafts",
+  "仅删除未发送的本地草稿文本，不影响会话历史。":
+    "Deletes unsent local draft text only. Session history is not affected.",
+  "草稿存储模式切换失败，已保留原有草稿和模式。":
+    "Failed to switch draft storage mode. Existing drafts and mode were preserved.",
+  "已切换为跨标签页保留草稿。": "Switched to persistent draft storage.",
+  "已切换为仅当前标签页保留草稿。": "Switched to current-tab draft storage.",
+  "已清除全部本地草稿。": "All local drafts cleared.",
 };
 
 export type Language = "zh" | "en";

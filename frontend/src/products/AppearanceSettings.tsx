@@ -1,5 +1,13 @@
-import { RotateCcw } from "lucide-react";
+import { useState } from "react";
+import { RotateCcw, Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { formatShortcut, SHORTCUTS } from "../lib/commands";
+import {
+  clearAllDrafts,
+  getDraftStorageMode,
+  setDraftStorageMode,
+  type DraftStorageMode,
+} from "../lib/drafts";
 import {
   usePreferences,
   type DensityMode,
@@ -11,19 +19,28 @@ import {
 import shared from "../styles/shared.module.css";
 import styles from "./SettingsPreferences.module.css";
 
-const shortcuts = [
-  { keys: "Ctrl / Cmd + K", label: "聚焦工作区与会话搜索" },
-  { keys: "Ctrl / Cmd + Shift + P", label: "打开命令面板" },
-  { keys: "Ctrl / Cmd + B", label: "展开或收起工作区侧栏" },
-  { keys: "Ctrl / Cmd + ,", label: "打开设置" },
-  { keys: "Ctrl / Cmd + /", label: "打开快捷键帮助" },
-  { keys: "Esc", label: "关闭最上层浮层或抽屉" },
-  { keys: "Enter / Shift + Enter", label: "发送消息 / 换行（候选打开时优先处理候选）" },
-];
-
 export function AppearancePanel() {
   const { t } = useI18n();
   const { appearance, updateAppearance, resetLayout } = usePreferences();
+  const [draftMode, setDraftMode] = useState<DraftStorageMode>(() => getDraftStorageMode());
+  const [draftFeedback, setDraftFeedback] = useState<string | null>(null);
+
+  const handleDraftModeChange = (nextMode: DraftStorageMode) => {
+    const result = setDraftStorageMode(nextMode);
+    setDraftMode(result.mode);
+    if (!result.ok) {
+      setDraftFeedback(t("草稿存储模式切换失败，已保留原有草稿和模式。"));
+    } else if (nextMode === "local") {
+      setDraftFeedback(t("已切换为跨标签页保留草稿。"));
+    } else {
+      setDraftFeedback(t("已切换为仅当前标签页保留草稿。"));
+    }
+  };
+
+  const handleClearDrafts = () => {
+    clearAllDrafts();
+    setDraftFeedback(t("已清除全部本地草稿。"));
+  };
 
   return (
     <section>
@@ -118,6 +135,35 @@ export function AppearancePanel() {
         </div>
         <div className={styles.settingRow}>
           <div>
+            <label htmlFor="pref-draft-mode">{t("草稿存储")}</label>
+            <p>
+              {t(
+                "默认仅保存在当前标签页；开启长期保留后仍仅在同一访问地址下生效，随机端口重启不会跨地址恢复。",
+              )}
+            </p>
+          </div>
+          <select
+            id="pref-draft-mode"
+            className={shared.select}
+            value={draftMode}
+            onChange={(event) => handleDraftModeChange(event.target.value as DraftStorageMode)}
+          >
+            <option value="session">{t("仅当前标签页（默认）")}</option>
+            <option value="local">{t("关闭后保留")}</option>
+          </select>
+        </div>
+        <div className={styles.settingRow}>
+          <div>
+            <strong>{t("清除全部草稿")}</strong>
+            <p>{draftFeedback ?? t("仅删除未发送的本地草稿文本，不影响会话历史。")}</p>
+          </div>
+          <button type="button" className={shared.secondaryButton} onClick={handleClearDrafts}>
+            <Trash2 size={14} />
+            <span>{t("清除草稿")}</span>
+          </button>
+        </div>
+        <div className={styles.settingRow}>
+          <div>
             <strong>{t("布局复位")}</strong>
             <p>{t("仅恢复左右侧栏宽度、折叠和停靠状态，不会清除主题或草稿。")}</p>
           </div>
@@ -141,10 +187,10 @@ export function ShortcutsPanel() {
         <p>{t("若部分组合键被浏览器或系统占用，仍可通过界面上的可见入口操作。")}</p>
       </div>
       <div className={styles.settingList}>
-        {shortcuts.map((item) => (
-          <div className={styles.settingRow} key={item.keys}>
+        {SHORTCUTS.map((item) => (
+          <div className={styles.settingRow} key={item.id}>
             <div>
-              <strong>{t(item.label)}</strong>
+              <strong>{t(item.labelKey)}</strong>
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <kbd
@@ -158,7 +204,7 @@ export function ShortcutsPanel() {
                   color: "var(--text)",
                 }}
               >
-                {item.keys}
+                {formatShortcut(item.spec)}
               </kbd>
             </div>
           </div>
