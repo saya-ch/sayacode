@@ -1,6 +1,6 @@
 name: Desktop Release
 
-# 打 desktop-v* 标签（或手动触发）时，构建三平台桌面安装包并发布到 GitHub Release，
+# 打 desktop-v* 标签（或手动触发）时，构建 Windows 与 Linux 双平台桌面安装包并发布到 GitHub Release，
 # 同时生成 Tauri updater 使用的 latest.json 与签名文件。
 on:
   push:
@@ -18,8 +18,6 @@ jobs:
         include:
           - os: windows-latest
             args: ""
-          - os: macos-latest # Apple Silicon
-            args: "--target aarch64-apple-darwin"
           - os: ubuntu-22.04
             args: ""
     runs-on: ${{ matrix.os }}
@@ -69,8 +67,6 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ contains(matrix.os, 'macos') && 'aarch64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
         with:

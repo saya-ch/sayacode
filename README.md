@@ -50,7 +50,7 @@ Agent 循环由 LangChain `create_agent` 构建，工具调度、消息、待办
 
 ### 桌面应用（推荐）
 
-可从 [GitHub Releases](https://github.com/saya-ch/sayacode/releases) 下载对应平台安装包（支持 Windows、macOS、Linux），内置 Python 运行时与 Web 工作台，开箱即用并支持应用内更新检查。
+可从 [GitHub Releases](https://github.com/saya-ch/sayacode/releases) 下载对应平台安装包（支持 Windows、Linux），内置 Python 运行时与 Web 工作台，开箱即用并支持应用内更新检查。Windows 首次运行未签名安装包如遇 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
 
 ### Python 包安装
 
