@@ -698,6 +698,10 @@ class SayacodeApp:
                 additional_tools=mcp_tools,
                 interrupt_on=approval.interrupt_on,
                 extra_middleware=[
+                    TaskInboxMiddleware(
+                        self.task_inbox.pending,
+                        self.task_inbox.acknowledge,
+                    ),
                     MemoryTurnMiddleware(),
                     MemoryRetrievalMiddleware(
                         self.memory.repository,
@@ -706,10 +710,6 @@ class SayacodeApp:
                         on_retrieved=self.memory.record_references,
                     ),
                     SkillsMiddleware(self.skills, max_active_bytes=skill_budget_bytes(profile)),
-                    TaskInboxMiddleware(
-                        self.task_inbox.pending,
-                        self.task_inbox.acknowledge,
-                    ),
                     *hook_middleware,
                     PolicyMiddleware(),
                     MCPOutputMiddleware(self.paths.outputs, limit=context.output_limit_bytes),

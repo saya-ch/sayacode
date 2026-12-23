@@ -563,7 +563,9 @@ async def test_openai_request_presents_memory_as_paired_tool_data(tmp_path: Path
             tool_message = next(message for message in messages if message["role"] == "tool")
             assert tool_message["tool_call_id"] == read_call["tool_calls"][0]["id"]
             assert "历史说明" in tool_message["content"]
-            assert messages[-1]["role"] == "user"
+            roles = [message["role"] for message in messages]
+            assert roles[0] == "system" and roles[1] == "user"
+            assert roles.index("user") < roles.index("assistant") < roles.index("tool")
             references = await app.memory.recent(app.session_id)
             assert len(references) == 1
             assert references[0]["provided_to_model"] is True
@@ -647,3 +649,111 @@ async def test_session_learning_pause_revokes_only_its_thread(tmp_path: Path) ->
     finally:
         await app.memory.learning.tasks.cancel()
         await app.aclose()
+
+
+async def test_web_queued_user_message_learns_and_is_retrieved_later(tmp_path: Path) -> None:
+    model = ContractModel()
+    app = await contract_app(tmp_path, model, session_id="queue-thread")
+    try:
+        app.memory.learning._learner_factory = lambda _model: PreferenceLearner()
+        await app.memory.settings({"enabled": True, "learn": "auto", "idle_seconds": 0})
+        queued = await app.task_inbox.send(
+            sender_thread_id=app.session_id,
+            receiver_thread_id=app.session_id,
+            task_id="",
+            kind="user_prompt",
+            content="以后代码注释使用中文",
+            queued=True,
+        )
+        assert await app.task_inbox.promote_next(app.session_id) is not None
+        while app._wake_runs:
+            await asyncio.gather(*list(app._wake_runs.values()), return_exceptions=True)
+            await asyncio.sleep(0)
+        assert await app.memory.drain(5) == ()
+        user_scope, _ = app.memory.repository.scopes_for(app.workspace)
+        assert len((await app.memory.repository.aread(user_scope)).pending) == 0
+        records = await app.memory.list(scope="user")
+        assert len(records) == 1
+        assert records[0]["text"] == "用户要求代码注释使用中文"
+        handle, _ = await app._context_for_thread(app.session_id)
+        snapshot = await app.runtime.get_state(handle, app.session_id)
+        assert snapshot.values["memory_turn"]["message_id"] == queued.message_id
+    finally:
+        await app.memory.learning.tasks.cancel()
+        await app.aclose()
+
+    model = ContractModel()
+    later = await contract_app(tmp_path, model, session_id="later-queue-thread")
+    try:
+        assert (await later.run("写一个解析器"))["status"] == "completed"
+        assert any(
+            "用户要求代码注释使用中文" in str(message.content)
+            for message in model.received[0][1:]
+        )
+    finally:
+        await later.aclose()
+
+
+async def test_model_changed_job_terminates_instead_of_blocking_queue(tmp_path: Path) -> None:
+    app = await contract_app(tmp_path, ContractModel(), session_id="changed-thread")
+    try:
+        app.memory.learning._learner_factory = lambda _model: PreferenceLearner()
+        app.config.profiles["memory"] = replace(
+            app.config.profiles["test"], name="memory", api_key="separate-secret"
+        )
+        await app._save_config()
+        await app.memory.settings(
+            {"enabled": True, "learn": "auto", "model_profile": "memory", "idle_seconds": 300}
+        )
+        assert (await app.run("记住一个偏好", input_format="headless"))["status"] == "completed"
+        user_scope, _ = app.memory.repository.scopes_for(app.workspace)
+        pending = list((await app.memory.repository.aread(user_scope)).pending.values())
+        assert len(pending) == 1
+        app.config.profiles["memory"] = replace(app.config.profiles["memory"], api_key="changed")
+        await app._save_config()
+        await app.memory.learning._work_scope(user_scope, wait_for_idle=False)
+        snapshot = await app.memory.repository.aread(user_scope)
+        assert snapshot.pending == {}
+        processed = snapshot.processed[pending[0].source.ref]
+        assert processed["status"] == "cancelled"
+        assert processed["reason"] == "model_changed"
+    finally:
+        await app.memory.learning.tasks.cancel()
+        await app.aclose()
+
+
+async def test_valid_changes_binds_absolute_read_file_path_and_repr_digest(tmp_path: Path) -> None:
+    import hashlib
+
+    from langchain_core.messages import ToolMessage
+
+    from sayacode.memory.evidence import TurnEvidence
+    from sayacode.memory.processing import MemoryLearningCoordinator
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "GUIDE.md"
+    target.write_text("构建说明", encoding="utf-8")
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    tool = ToolMessage(
+        content=repr({"path": str(target), "sha256": digest}),
+        name="read_file",
+        tool_call_id="read-1",
+        id="tool-1",
+    )
+    evidence = TurnEvidence(
+        messages=(tool,),
+        source_ids=("tool-1",),
+        verified_source_ids=(),
+        tool_calls={"read-1": {"args": {"path": str(target)}}},
+    )
+    changes = [
+        MemoryChange(
+            action="insert",
+            subject="项目说明",
+            text="项目说明文件记录了构建约定",
+            evidence_refs=("tool-1",),
+        )
+    ]
+    checked = MemoryLearningCoordinator._valid_changes(changes, evidence, workspace)
+    assert checked[0].applicability == {"path": "GUIDE.md", "sha256": digest}

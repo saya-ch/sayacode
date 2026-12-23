@@ -43,3 +43,19 @@ async def test_relevant_older_record_is_not_hidden_by_fifty_newer_unrelated_reco
         predicate=lambda item: "解析器" in item.subject,
     )
     assert [item.record.id for item in matches] == [relevant.id]
+
+
+def test_workspace_file_accepts_absolute_path_inside_workspace(tmp_path: Path) -> None:
+    from sayacode.memory.retrieval import _workspace_file
+
+    target = tmp_path / "GUIDE.md"
+    target.write_text("内容", encoding="utf-8")
+    assert _workspace_file(tmp_path, str(target)) == target.resolve()
+    assert _workspace_file(tmp_path, "GUIDE.md") == target.resolve()
+    outside = tmp_path.parent / "outside.md"
+    outside.write_text("外部", encoding="utf-8")
+    try:
+        assert _workspace_file(tmp_path, str(outside)) is None
+    finally:
+        outside.unlink(missing_ok=True)
+    assert _workspace_file(tmp_path, "../outside.md") is None

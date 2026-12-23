@@ -100,6 +100,8 @@ class HookRuntime:
         self.warnings: list[str] = []
         self.hooks: list[HookSpec] = []
         self._loaded_project_trust = False
+        self._trust_cache: set[str] | None = None
+        self._trust_signature: tuple[int, int] | None = None
         self.reload()
 
     @property
@@ -111,13 +113,26 @@ class HookRuntime:
         return self.state_home / "trusted_hook_projects.json"
 
     def _trusted_paths(self) -> set[str]:
-        """读取信任名单，文件缺失或损坏时返回空集合。"""
+        """读取信任名单；文件元数据未变时复用缓存，避免每次工具调用重复解析。"""
+        try:
+            stat = self.trust_path.stat()
+            signature = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            self._trust_cache = set()
+            self._trust_signature = None
+            return set()
+        if self._trust_cache is not None and self._trust_signature == signature:
+            return set(self._trust_cache)
         try:
             value = json.loads(self.trust_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return set()
-        entries = value.get("projects", []) if isinstance(value, dict) else value
-        return set(entries) if isinstance(entries, list) else set()
+            entries: set[str] = set()
+        else:
+            raw = value.get("projects", []) if isinstance(value, dict) else value
+            entries = set(raw) if isinstance(raw, list) else set()
+        self._trust_cache = entries
+        self._trust_signature = signature
+        return set(entries)
 
     @property
     def project_trusted(self) -> bool:
