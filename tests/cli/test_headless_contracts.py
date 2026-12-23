@@ -299,3 +299,77 @@ async def test_jsonl_redacts_non_openai_credentials_and_configured_keys(
         "url-secret",
     ):
         assert leaked not in output
+
+
+async def test_plain_text_output_redacts_configured_key_and_private_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configured = "configured-text-secret-987"
+
+    class Memory:
+        def _configured_keys(self) -> tuple[str, ...]:
+            return (configured,)
+
+    class App:
+        session_id = "thread-1"
+        memory = Memory()
+
+        async def run(self, prompt: str, **kwargs: object) -> dict[str, object]:
+            return {
+                "ok": True,
+                "status": "completed",
+                "response": (
+                    f"结果包含 {configured} 与 "
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\ntext-secret-material\n"
+                    "-----END OPENSSH PRIVATE KEY-----"
+                ),
+            }
+
+    code = await amain(
+        ["--workspace", str(tmp_path), "-p", "hello", "--output-format", "text"],
+        app_factory=lambda _: App(),
+    )
+    output = capsys.readouterr().out
+    assert code == 0
+    assert configured not in output
+    assert "text-secret-material" not in output
+    assert "[已移除凭据]" in output
+    assert "[已移除私钥]" in output
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--json"]])
+async def test_doctor_output_redacts_configured_key_and_private_key(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+) -> None:
+    configured = "configured-doctor-secret-654"
+
+    class Memory:
+        def _configured_keys(self) -> tuple[str, ...]:
+            return (configured,)
+
+    class App:
+        memory = Memory()
+
+        def _doctor(self, bundle: str) -> dict[str, object]:
+            return {
+                "ok": True,
+                "checks": {
+                    "detail": (
+                        f"key={configured} "
+                        "-----BEGIN OPENSSH PRIVATE KEY-----\ndoctor-secret-material"
+                    )
+                },
+            }
+
+    code = await amain(
+        ["--workspace", str(tmp_path), "--doctor", *extra_args],
+        app_factory=lambda _: App(),
+    )
+    output = capsys.readouterr().out
+    assert code == 0
+    assert configured not in output
+    assert "doctor-secret-material" not in output
+    assert "[已移除凭据]" in output
+    assert "[已移除私钥]" in output

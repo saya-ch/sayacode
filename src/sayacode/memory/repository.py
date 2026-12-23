@@ -225,6 +225,20 @@ class MemoryRepository:
         return "mem-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:24]
 
     @staticmethod
+    def _assert_unique_subject(
+        state: dict[str, Any], subject: str, *, ignore_id: str | None = None
+    ) -> None:
+        """同一批修订写入后不得留下两条相同主题的非替代记录。"""
+        key = _subject_key(subject)
+        if any(
+            record_id != ignore_id
+            and value["state"] != "replaced"
+            and _subject_key(str(value["subject"])) == key
+            for record_id, value in state["records"].items()
+        ):
+            raise MemoryConflictError("本批次存在重复主题的记忆")
+
+    @staticmethod
     def _check_subject_barrier(
         state: dict[str, Any], subject: str, source: MemorySource, *, reaffirmed: bool
     ) -> None:
@@ -839,18 +853,18 @@ class MemoryRepository:
                             updated_at=_now(),
                             source_order=source.order,
                         )
+                    if (
+                        revised.state != "replaced"
+                        and _subject_key(revised.subject) != _subject_key(current.subject)
+                    ):
+                        self._assert_unique_subject(updated, revised.subject, ignore_id=current.id)
                     updated["records"][current.id] = revised.to_dict()
                 if change.action in ("insert", "replace"):
                     self._check_subject_barrier(
                         updated, change.subject, source, reaffirmed=change.reaffirmed
                     )
+                    self._assert_unique_subject(updated, change.subject)
                     subject_key = _subject_key(change.subject)
-                    if any(
-                        value["state"] != "replaced"
-                        and _subject_key(str(value["subject"])) == subject_key
-                        for value in updated["records"].values()
-                    ):
-                        raise MemoryConflictError("本批次存在重复主题的记忆")
                     new_id = self._record_id(
                         scope, job.id, change.candidate_key or f"{index}:{subject_key}"
                     )

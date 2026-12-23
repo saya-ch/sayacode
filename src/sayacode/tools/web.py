@@ -120,13 +120,34 @@ async def _assert_public_url(url: str) -> None:
             raise PermissionError(f"Blocked non-public address for {host!r}: {address}")
 
 
+def _peer_address(stream: Any) -> Any:
+    """按 httpcore/anyio 键名读取远端地址，并兼容 peername 与底层 socket。"""
+    for key in ("server_addr", "peername"):
+        try:
+            value = stream.get_extra_info(key)
+        except Exception:
+            value = None
+        if value:
+            return value
+    try:
+        socket_object = stream.get_extra_info("socket")
+    except Exception:
+        socket_object = None
+    if socket_object is not None:
+        try:
+            return socket_object.getpeername()
+        except OSError:
+            return None
+    return None
+
+
 def _assert_public_peer(response: Any, url: str) -> None:
     """校验实际建连对端为公网地址，防止 DNS 重绑定或代理绕过。"""
     extensions = getattr(response, "extensions", None)
     stream = extensions.get("network_stream") if isinstance(extensions, Mapping) else None
     if stream is None:
         raise PermissionError(f"Cannot verify peer address for {url!r}")
-    peer = stream.get_extra_info("peername")
+    peer = _peer_address(stream)
     if isinstance(peer, (tuple, list)) and peer:
         peer = peer[0]
     address = str(peer or "").split("%", 1)[0]

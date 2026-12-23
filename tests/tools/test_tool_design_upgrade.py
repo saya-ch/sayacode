@@ -388,7 +388,7 @@ async def test_web_fetch_blocks_private_addresses_and_extracts_html(
 
     class _FakeStream:
         def get_extra_info(self, name: str):
-            return ("93.184.216.34", 443) if name == "peername" else None
+            return ("93.184.216.34", 443) if name == "server_addr" else None
 
     class _FakeResponse:
         is_redirect = False
@@ -604,7 +604,7 @@ async def test_review_fixes_sha256_ipv6_content_type_stopped_git_and_tool_view(
 
     class _BinaryStream:
         def get_extra_info(self, name: str):
-            return ("93.184.216.34", 443) if name == "peername" else None
+            return ("93.184.216.34", 443) if name == "server_addr" else None
 
     class _BinaryResponse:
         is_redirect = False
@@ -685,7 +685,7 @@ async def test_web_fetch_rejects_private_peer_and_disables_environment_proxy(
 
     class _PrivateStream:
         def get_extra_info(self, name: str):
-            return ("127.0.0.1", 80) if name == "peername" else None
+            return ("127.0.0.1", 80) if name == "server_addr" else None
 
     class _Response:
         is_redirect = False
@@ -731,3 +731,69 @@ async def test_web_fetch_rejects_private_peer_and_disables_environment_proxy(
     with pytest.raises(PermissionError, match="non-public peer"):
         await web_fetch.coroutine(url="https://example.com/doc", runtime=rt)
     assert captured.get("trust_env") is False
+
+
+
+def _local_http_server():
+    import threading
+    from contextlib import contextmanager
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    @contextmanager
+    def serve():
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                body = b"<html><head><title>Local</title></head><body><p>real peer ok</p></body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    return serve()
+
+
+async def test_web_fetch_reads_real_httpcore_server_addr_peer(tmp_path: Path, monkeypatch) -> None:
+    rt = _rt(tmp_path)
+    seen: list[str] = []
+
+    async def _allow(_url: str) -> None:
+        return None
+
+    def _allow_loopback(address: str) -> bool:
+        seen.append(address)
+        return True
+
+    monkeypatch.setattr(web_mod, "_assert_public_url", _allow)
+    monkeypatch.setattr(web_mod, "_is_public_ip", _allow_loopback)
+    with _local_http_server() as url:
+        fetched = await web_fetch.coroutine(url=url, runtime=rt)
+    assert fetched["title"] == "Local"
+    assert "real peer ok" in fetched["content"]
+    assert "127.0.0.1" in seen
+
+
+async def test_web_fetch_rejects_real_private_peer(tmp_path: Path, monkeypatch) -> None:
+    rt = _rt(tmp_path)
+
+    async def _allow(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(web_mod, "_assert_public_url", _allow)
+    with _local_http_server() as url:
+        with pytest.raises(PermissionError, match="non-public peer"):
+            await web_fetch.coroutine(url=url, runtime=rt)

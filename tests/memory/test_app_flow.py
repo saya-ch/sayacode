@@ -757,3 +757,39 @@ async def test_valid_changes_binds_absolute_read_file_path_and_repr_digest(tmp_p
     ]
     checked = MemoryLearningCoordinator._valid_changes(changes, evidence, workspace)
     assert checked[0].applicability == {"path": "GUIDE.md", "sha256": digest}
+
+
+async def test_work_scope_fails_permanently_after_attempt_limit_and_continues(
+    tmp_path: Path,
+) -> None:
+    from sayacode.memory.service import model_identity_sha256
+
+    app = await contract_app(tmp_path, ContractModel())
+    try:
+        app.memory.learning._learner_factory = lambda _model: PreferenceLearner()
+        await app.memory.settings({"enabled": True, "learn": "auto", "idle_seconds": 300})
+        user_scope, _ = app.memory.repository.scopes_for(app.workspace)
+        project_id = app.memory._scopes()[1].identity
+        profile = app._profile()
+        stale = MemorySource(
+            ref="turn:older:broken",
+            kind="user",
+            order="2020-01-01T00:00:00+00:00",
+            thread_id=app.session_id,
+            project_id=project_id,
+            profile_name=profile.name,
+            model_identity_sha256=model_identity_sha256(profile),
+        )
+        await app.memory.repository.aenqueue(user_scope, stale)
+        assert (await app.run("以后代码注释使用中文", input_format="headless"))["status"] == "completed"
+        for _ in range(3):
+            await app.memory.learning._work_scope(user_scope, wait_for_idle=False)
+        snapshot = await app.memory.repository.aread(user_scope)
+        assert stale.ref not in {job.source.ref for job in snapshot.pending.values()}
+        assert snapshot.processed[stale.ref]["status"] == "failed"
+        assert snapshot.processed[stale.ref]["reason"] == "extract_failed"
+        records = await app.memory.list(scope="user")
+        assert [record["text"] for record in records] == ["用户要求代码注释使用中文"]
+    finally:
+        await app.memory.learning.tasks.cancel()
+        await app.aclose()
