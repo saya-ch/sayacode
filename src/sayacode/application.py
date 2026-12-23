@@ -633,11 +633,12 @@ class SayacodeApp:
             memory_learning_enabled=session_memory["learn"] == "auto",
         )
         if context.memory_learning_enabled:
-            memory_profile = (
-                self.config.profile(self.config.memory.model_profile)
-                if self.config.memory.model_profile
-                else profile
-            )
+            memory_profile = profile
+            configured_memory_profile = self.config.memory.model_profile
+            if configured_memory_profile:
+                candidate = self.config.profiles.get(configured_memory_profile)
+                if candidate is not None:
+                    memory_profile = candidate
             context = replace(
                 context,
                 memory_profile_name=memory_profile.name,

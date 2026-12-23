@@ -156,5 +156,7 @@ async def test_removed_model_still_allows_checkpoint_history_read(tmp_path: Path
         assert checkpoints
         assert max(item["message_count"] for item in checkpoints) >= 2
         assert (await reopened.thread_snapshot(thread_id))["messages"][-1]["text"] == "done"
+        await reopened.set_trust(thread_id, "read_only")
+        assert (await reopened.thread_snapshot(thread_id))["trust_level"] == "read_only"
     finally:
         await reopened.aclose()

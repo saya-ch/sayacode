@@ -354,3 +354,50 @@ def test_new_package_has_no_legacy_or_deep_agents_imports():
             if any(name.split(".")[0] in forbidden for name in names):
                 violations.append(f"{source.name}:{node.lineno}")
     assert violations == []
+
+
+async def test_profile_stream_probe_times_out_and_reports_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio as real_asyncio
+    from types import SimpleNamespace
+
+    import sayacode.host.products as products
+
+    class SlowStreamModel(ContractModel):
+        def astream(self, *args, **kwargs):
+            async def generate():
+                await real_asyncio.Event().wait()
+                yield AIMessage(content="")
+
+            return generate()
+
+    host = await _host(tmp_path)
+    try:
+        assert host.initial_workspace_id is not None
+        await host.create_profile(
+            {
+                "name": "slow",
+                "protocol": "openai_chat_completions",
+                "base_url": "https://example.test/v1",
+                "api_key": "slow-key",
+                "model_id": "slow-model",
+                "context_length": 8192,
+                "max_output_tokens": 512,
+            }
+        )
+        monkeypatch.setattr(products, "model_for", lambda _profile: SlowStreamModel())
+        monkeypatch.setattr(
+            products,
+            "asyncio",
+            SimpleNamespace(
+                wait_for=real_asyncio.wait_for,
+                timeout=lambda _seconds: real_asyncio.timeout(0.01),
+            ),
+        )
+        result = await host.test_profile("slow")
+        assert result["ok"] is False
+        assert result["stream"] is False
+        assert "超时" in result["errors"]["stream"]
+    finally:
+        await host.aclose()

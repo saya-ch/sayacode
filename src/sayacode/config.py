@@ -251,6 +251,9 @@ class Config:
     def __post_init__(self) -> None:
         # 构造收尾把默认信任档规范化，后续各处可直接使用当前四档之一。
         self.default_trust = normalize_trust(self.default_trust)
+        if self.memory.model_profile and self.memory.model_profile not in self.profiles:
+            # 被引用的模型配置已不存在时清理悬空引用，运行时回退到当前会话模型。
+            self.memory.model_profile = None
 
     def profile(self, name: str | None = None) -> Profile:
         """取出指定或默认的模型接入点。传入名字或空，返回接入点。名字未知会抛错，无默认时也要先配好。"""

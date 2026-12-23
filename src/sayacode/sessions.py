@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence, cast
@@ -64,6 +64,17 @@ async def _load_thread_policy(
     return policy
 
 
+def _checkpoint_has_pending(checkpoint_tuple: Any) -> bool:
+    """不构建模型句柄，直接从检查点判断是否有待审批或待恢复步骤。"""
+    if getattr(checkpoint_tuple, "pending_writes", None):
+        return True
+    checkpoint = getattr(checkpoint_tuple, "checkpoint", None)
+    values = checkpoint.get("channel_values") if isinstance(checkpoint, Mapping) else None
+    return isinstance(values, Mapping) and any(
+        str(key).startswith("branch:to:") for key in values
+    )
+
+
 async def _save_thread_policy(
     app: SayacodeApp,
     thread_id: str,
@@ -87,7 +98,7 @@ async def _save_thread_policy(
                 checkpoint_tuple = await app.runtime.checkpointer.aget_tuple(
                     cast(RunnableConfig, app.runtime.thread_config(thread_id))
                 )
-                if checkpoint_tuple is not None:
+                if checkpoint_tuple is not None and _checkpoint_has_pending(checkpoint_tuple):
                     raise RuntimeError("无法核验现有检查点，暂不能切换信任档") from error
             else:
                 if snapshot.interrupts or snapshot.next:
