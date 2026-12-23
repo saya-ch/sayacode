@@ -46,12 +46,13 @@ jobs:
           python -m pip install uv==0.12.5
           uv sync --locked
           uv run --no-sync --with pyinstaller pyinstaller packaging/entry.py \
-            --name sayacode --onefile --noconfirm \
+            --name sayacode --onedir --noconfirm \
             --distpath packaging/build/dist --workpath packaging/build/work \
             --specpath packaging/build --paths src \
             --collect-data sayacode --collect-submodules sayacode --copy-metadata sayacode
+          rm -rf src-tauri/resources/backend
           mkdir -p src-tauri/resources/backend
-          cp packaging/build/dist/sayacode* src-tauri/resources/backend/
+          cp -a packaging/build/dist/sayacode/. src-tauri/resources/backend/
 
       - name: 后端冒烟测试
         shell: bash

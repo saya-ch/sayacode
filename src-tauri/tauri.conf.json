@@ -12,8 +12,18 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "publisher": "saya-ch",
+    "copyright": "Copyright (c) 2026 saya-ch",
+    "homepage": "https://github.com/saya-ch/sayacode",
     "icon": ["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"],
-    "resources": { "resources/backend/*": "backend/" }
+    "resources": { "resources/backend": "backend" },
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "languages": ["SimpChinese", "English"]
+      }
+    }
   },
   "plugins": {
     "updater": {

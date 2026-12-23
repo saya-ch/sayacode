@@ -129,6 +129,41 @@ fn backend_exe(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
+fn normalize_dir_for_compare(path: &std::path::Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        let raw = canonical.to_string_lossy().to_ascii_lowercase();
+        let trimmed = raw
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&raw)
+            .trim_end_matches('\\');
+        PathBuf::from(trimmed)
+    }
+    #[cfg(not(windows))]
+    {
+        canonical
+    }
+}
+
+/// 避免将桌面客户端的安装目录当作默认工作区（快捷方式启动时 cwd 通常等于安装目录）。
+fn default_workspace_dir(app: &AppHandle) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+    let in_install_dir = match (&cwd, &exe_dir) {
+        (Some(c), Some(e)) => normalize_dir_for_compare(c) == normalize_dir_for_compare(e),
+        (None, _) => true,
+        _ => false,
+    };
+    if in_install_dir {
+        app.path().home_dir().ok()
+    } else {
+        cwd
+    }
+}
+
 /// Spawn the Python backend and wait until it prints its WebUI URL.
 fn start_backend(app: &AppHandle) -> Result<Url, String> {
     let exe = backend_exe(app)?;
@@ -136,6 +171,10 @@ fn start_backend(app: &AppHandle) -> Result<Url, String> {
     cmd.args(["--no-open", "--port", "0"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Some(workspace) = default_workspace_dir(app) {
+        cmd.current_dir(&workspace);
+        cmd.arg("--workspace").arg(&workspace);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -174,6 +213,68 @@ fn show_error(app: &AppHandle, msg: &str) {
     app.dialog().message(msg).title("SAYACODE").blocking_show();
 }
 
+/// 启动阶段尚无窗口或插件可能未就绪，使用原生系统弹窗提示致命错误，避免静默闪退。
+#[cfg(windows)]
+fn show_fatal_error(msg: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, utype: u32) -> i32;
+    }
+
+    const MB_OK: u32 = 0x0000_0000;
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    let text: Vec<u16> = OsStr::new(msg)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = OsStr::new("SAYACODE")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(0, text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_fatal_error(msg: &str) {
+    eprintln!("SAYACODE: {msg}");
+}
+
+fn format_startup_error(prefix: &str, detail: &str) -> String {
+    let lower = detail.to_ascii_lowercase();
+    let denied = detail.contains("拒绝访问")
+        || lower.contains("os error 5")
+        || lower.contains("permissiondenied")
+        || lower.contains("access is denied")
+        || lower.contains("0x80070005");
+    if denied {
+        format!(
+            "{prefix}：{detail}\n\n可能是安装目录带有低完整性权限（如沙盒标记）或安全软件拦截了对 %LOCALAPPDATA% 的写入。\n请将 SAYACODE 安装到普通目录（如默认目录）后重试。"
+        )
+    } else {
+        format!("{prefix}：{detail}")
+    }
+}
+
+fn init_main_window(app: &mut tauri::App) -> Result<(), String> {
+    let mut builder =
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            .title("SAYACODE")
+            .inner_size(1280.0, 820.0)
+            .min_inner_size(900.0, 600.0);
+    if let Ok(dir) = std::env::var("SAYACODE_WEBVIEW_DIR") {
+        let data_dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&data_dir).map_err(|e| format!("创建 WebView 数据目录失败：{e}"))?;
+        builder = builder.data_directory(data_dir);
+    }
+    builder.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Ask the user before installing an update; never restart silently, long tasks may be running.
 async fn check_for_update(app: AppHandle) {
     let Ok(updater) = app.updater() else { return };
@@ -199,21 +300,16 @@ async fn check_for_update(app: AppHandle) {
 }
 
 pub fn run() {
-    let app = tauri::Builder::default()
+    let built = tauri::Builder::default()
         .manage(Backend::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("SAYACODE")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(900.0, 600.0);
-            if let Ok(dir) = std::env::var("SAYACODE_WEBVIEW_DIR") {
-                let data_dir = PathBuf::from(dir);
-                std::fs::create_dir_all(&data_dir)?;
-                builder = builder.data_directory(data_dir);
+            if let Err(err) = init_main_window(app) {
+                show_fatal_error(&format_startup_error("初始化窗口失败", &err));
+                app.handle().exit(1);
+                return Ok(());
             }
-            builder.build()?;
             let handle = app.handle().clone();
             std::thread::spawn(move || match start_backend(&handle) {
                 Ok(url) => {
@@ -223,14 +319,21 @@ pub fn run() {
                     tauri::async_runtime::spawn(check_for_update(handle));
                 }
                 Err(msg) => {
-                    show_error(&handle, &msg);
+                    show_error(&handle, &format_startup_error("后端启动失败", &msg));
                     handle.exit(1);
                 }
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("failed to build SAYACODE desktop");
+        .build(tauri::generate_context!());
+
+    let app = match built {
+        Ok(app) => app,
+        Err(err) => {
+            show_fatal_error(&format_startup_error("启动 SAYACODE 失败", &err.to_string()));
+            std::process::exit(1);
+        }
+    };
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
