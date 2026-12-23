@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import os
 import socket
+from collections.abc import Mapping
 from html.parser import HTMLParser
 from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
@@ -119,6 +120,24 @@ async def _assert_public_url(url: str) -> None:
             raise PermissionError(f"Blocked non-public address for {host!r}: {address}")
 
 
+def _assert_public_peer(response: Any, url: str) -> None:
+    """校验实际建连对端为公网地址，防止 DNS 重绑定或代理绕过。"""
+    extensions = getattr(response, "extensions", None)
+    stream = extensions.get("network_stream") if isinstance(extensions, Mapping) else None
+    if stream is None:
+        raise PermissionError(f"Cannot verify peer address for {url!r}")
+    peer = stream.get_extra_info("peername")
+    if isinstance(peer, (tuple, list)) and peer:
+        peer = peer[0]
+    address = str(peer or "").split("%", 1)[0]
+    try:
+        public = bool(address) and _is_public_ip(address)
+    except ValueError:
+        public = False
+    if not public:
+        raise PermissionError(f"Blocked non-public peer address for {url!r}: {address}")
+
+
 @tool
 async def web_search(
     query: str,
@@ -209,10 +228,13 @@ async def web_fetch(
     import httpx
 
     current_url = url.strip()
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout, follow_redirects=False, trust_env=False
+    ) as client:
         for _ in range(_MAX_REDIRECTS + 1):
             await _assert_public_url(current_url)
             async with client.stream("GET", current_url) as response:
+                _assert_public_peer(response, current_url)
                 if response.is_redirect and "location" in response.headers:
                     current_url = urljoin(current_url, response.headers["location"])
                     continue

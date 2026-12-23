@@ -252,3 +252,50 @@ def test_real_cli_subprocess_returns_failure_without_model(tmp_path: Path) -> No
     )
     assert result.returncode == 1
     assert json.loads(result.stdout)["ok"] is False
+
+
+async def test_jsonl_redacts_non_openai_credentials_and_configured_keys(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configured = "configured-secret-value-123"
+
+    class Memory:
+        def _configured_keys(self) -> tuple[str, ...]:
+            return (configured,)
+
+    class App:
+        session_id = "thread-1"
+        memory = Memory()
+
+        async def stream(self, prompt: str, **kwargs: object) -> Any:
+            yield {
+                "type": "assistant.delta",
+                "delta": (
+                    "AKIAABCDEFGHIJKLMNOP ghp_ABCDEFGHIJKLMNOPQRSTUVWX "
+                    f"{configured} password=hunter2-value"
+                ),
+            }
+            yield {
+                "type": "run.completed",
+                "ok": True,
+                "response": (
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material\n"
+                    "https://alice:url-secret@example.test/repo.git"
+                ),
+            }
+
+    code = await amain(
+        ["--workspace", str(tmp_path), "-p", "hello", "--output-format", "jsonl"],
+        app_factory=lambda _: App(),
+    )
+    output = capsys.readouterr().out
+    assert code == 0
+    for leaked in (
+        "AKIAABCDEFGHIJKLMNOP",
+        "ghp_ABCDEFGHIJKLMNOPQRSTUVWX",
+        configured,
+        "hunter2-value",
+        "secret-material",
+        "url-secret",
+    ):
+        assert leaked not in output

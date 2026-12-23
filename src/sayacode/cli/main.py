@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..prompts import normalize_language
-from .events import JsonlWriter, _redact, _run_ok
+from .events import JsonlWriter, _redact, _run_ok, secret_keys_for
 from .headless import _format_result, _headless
 from .preferences import _package_version, load_preferences, save_preferences
 
@@ -210,6 +210,7 @@ async def amain(
         else:
             print(f"Startup error: {exc}", file=sys.stderr)
         return 2 if config_error else 1
+    secret_keys = secret_keys_for(app)
     try:
         if args.doctor:
             try:
@@ -217,14 +218,14 @@ async def amain(
                 if inspect.isawaitable(result):
                     result = await result
                 if args.json:
-                    print(json.dumps(_redact(result), ensure_ascii=False, default=str))
+                    print(json.dumps(_redact(result, secret_keys=secret_keys), ensure_ascii=False, default=str))
                 else:
                     print(_format_result(result))
                 return 0 if _run_ok(result) else 1
             except Exception as exc:
                 payload = {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
                 if args.json:
-                    print(json.dumps(_redact(payload), ensure_ascii=False))
+                    print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False))
                 else:
                     print(f"Doctor error: {exc}", file=sys.stderr)
                 return 1

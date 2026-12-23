@@ -16,6 +16,7 @@ from .events import (
     _response_text,
     _terminal_type,
     _with_task_outcome,
+    secret_keys_for,
 )
 
 
@@ -104,6 +105,7 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
     文本成功走标准输出，失败走标准错误，结构化输出先脱敏。
     坑点是流中断无终止事件时要补失败载荷，任务收尾要合并进最终状态。"""
     output_format = args.output_format
+    secret_keys = secret_keys_for(app)
     try:
         prompt = sys.stdin.read().strip() if args.prompt == "-" else str(args.prompt).strip()
         if not prompt:
@@ -119,14 +121,14 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
                     "error_type": type(exc).__name__,
                 }
                 if output_format == "jsonl":
-                    JsonlWriter(sys.stdout).emit({"type": "run.failed", **payload})
+                    JsonlWriter(sys.stdout, secret_keys=secret_keys).emit({"type": "run.failed", **payload})
                 elif output_format == "json":
-                    print(json.dumps(_redact(payload), ensure_ascii=False))
+                    print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False))
                 else:
                     print(f"Skill error: {payload['error']}", file=sys.stderr)
                 return 2
         if output_format == "jsonl":
-            writer = JsonlWriter(sys.stdout)
+            writer = JsonlWriter(sys.stdout, secret_keys=secret_keys)
             # 先发启动事件占住序号，后续事件按流顺序追加。
             writer.emit(
                 {
@@ -162,7 +164,7 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
                 async for event in stream:
                     if not isinstance(event, dict):
                         event = {"type": "assistant.delta", "delta": str(event)}
-                    public = _public_event(event)
+                    public = _public_event(event, secret_keys=secret_keys)
                     if str(public["type"]).startswith("memory."):
                         # 运行中的旧整理通知不属于本次无交互任务。
                         continue
@@ -235,7 +237,7 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
         code = _exit_code(payload)
         if output_format == "json":
             payload.setdefault("ok", code == 0)
-            print(json.dumps(_redact(payload), ensure_ascii=False, default=str))
+            print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False, default=str))
         elif code == 0:
             print(_response_text(payload))
         else:
@@ -245,10 +247,10 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
         payload = {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
         if output_format == "jsonl":
             if "writer" not in locals():
-                writer = JsonlWriter(sys.stdout)
+                writer = JsonlWriter(sys.stdout, secret_keys=secret_keys)
             writer.emit({"type": "run.failed", **payload})
         elif output_format == "json":
-            print(json.dumps(_redact(payload), ensure_ascii=False))
+            print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False))
         else:
             print(f"Error: {exc}", file=sys.stderr)
         return 1

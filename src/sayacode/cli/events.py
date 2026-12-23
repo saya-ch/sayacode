@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any, TextIO
 from uuid import uuid4
+
+from ..memory.privacy import redact_secrets
 
 EVENT_SCHEMA_VERSION = 1
 
@@ -60,30 +63,55 @@ def _preview(value: Any, *, depth: int = 0) -> Any:
     return str(value)[:240]
 
 
-def _redact(value: Any, *, key: str = "") -> Any:
-    """按键名脱敏事件载荷，挡住密钥与思考过程。
+def secret_keys_for(app: Any) -> tuple[str, ...]:
+    """读取当前应用配置中的密钥，供无头输出脱敏使用。"""
+    memory = getattr(app, "memory", None)
+    provider = getattr(memory, "_configured_keys", None)
+    if callable(provider):
+        try:
+            return tuple(str(key) for key in provider() if key)
+        except Exception:
+            return ()
+    config = getattr(app, "config", None)
+    keys: list[str] = []
+    profiles = getattr(config, "profiles", None)
+    if isinstance(profiles, Mapping):
+        keys.extend(
+            str(profile.api_key)
+            for profile in profiles.values()
+            if getattr(profile, "api_key", None)
+        )
+    override = getattr(app, "profile_override", None)
+    if override is not None and getattr(override, "api_key", None):
+        keys.append(str(override.api_key))
+    return tuple(dict.fromkeys(keys))
+
+
+def _redact(value: Any, *, key: str = "", secret_keys: Sequence[str] = ()) -> Any:
+    """按键名与凭据形态脱敏事件载荷，挡住密钥与思考过程。
     参数是待处理值与所在键名，返回脱敏后的值。
-    私有键直接置空，密钥类键给星号，令牌格式按正则替换。"""
+    私有键直接置空，密钥类键给星号，字符串值复用完整凭据脱敏。"""
     if key.lower() in _PRIVATE_KEYS:
         return None
     if _SECRET_KEY.search(key):
         return "***"
     if isinstance(value, dict):
         return {
-            str(k): _redact(v, key=str(k))
+            str(k): _redact(v, key=str(k), secret_keys=secret_keys)
             for k, v in value.items()
             if str(k).lower() not in _PRIVATE_KEYS
         }
     if isinstance(value, (list, tuple)):
-        return [_redact(item) for item in value]
+        return [_redact(item, secret_keys=secret_keys) for item in value]
     if isinstance(value, str):
-        return _OPENAI_KEY.sub("***", _BEARER.sub("Bearer ***", value))
+        masked = _OPENAI_KEY.sub("***", _BEARER.sub("Bearer ***", value))
+        return redact_secrets(masked, secret_keys)
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return str(value)
+    return redact_secrets(str(value), secret_keys)
 
 
-def _public_event(event: dict[str, Any]) -> dict[str, Any]:
+def _public_event(event: dict[str, Any], *, secret_keys: Sequence[str] = ()) -> dict[str, Any]:
     """把内部事件裁成可对外输出的公开形状。
     参数是内部事件字典，返回脱敏后的公开事件。
     工具事件只保留白名单字段，其余事件去掉序号类元字段。"""
@@ -103,12 +131,20 @@ def _public_event(event: dict[str, Any]) -> dict[str, Any]:
         )
         return {
             "type": kind,
-            **{key: _redact(event[key], key=key) for key in fields if key in event},
+            **{
+                key: _redact(event[key], key=key, secret_keys=secret_keys)
+                for key in fields
+                if key in event
+            },
         }
     if kind.startswith("tool."):
         projected = {
             "type": kind,
-            **{key: _redact(event[key], key=key) for key in _TOOL_EVENT_FIELDS if key in event},
+            **{
+                key: _redact(event[key], key=key, secret_keys=secret_keys)
+                for key in _TOOL_EVENT_FIELDS
+                if key in event
+            },
         }
         if "tool_input" in projected:
             projected["tool_input"] = _preview(projected["tool_input"])
@@ -116,7 +152,7 @@ def _public_event(event: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": kind,
         **{
-            str(k): _redact(v, key=str(k))
+            str(k): _redact(v, key=str(k), secret_keys=secret_keys)
             for k, v in event.items()
             if k not in {"type", "schema_version", "sequence", "run_id"}
             and str(k).lower() not in _PRIVATE_KEYS
@@ -128,17 +164,24 @@ class JsonlWriter:
     """无头模式逐行输出事件的写器，自动补序号与版本。
     参数是输出流与运行号，缺省自动生成运行号。
     约束是每行一个合法事件，调用方按流式顺序调用。"""
-    def __init__(self, stream: TextIO, *, run_id: str | None = None) -> None:
+    def __init__(
+        self,
+        stream: TextIO,
+        *,
+        run_id: str | None = None,
+        secret_keys: Sequence[str] = (),
+    ) -> None:
         self.stream = stream
         self.run_id = run_id or uuid4().hex
         self.sequence = 0
+        self.secret_keys = tuple(secret_keys)
 
     def emit(self, event: dict[str, Any]) -> None:
         """输出单个公开事件并立即刷盘，保证管道实时可见。
         参数是内部事件字典，返回无。
         内部先脱敏再套序号与运行号信封，失败不重试。"""
         self.sequence += 1
-        public = _public_event(event)
+        public = _public_event(event, secret_keys=self.secret_keys)
         envelope = {
             "schema_version": EVENT_SCHEMA_VERSION,
             "sequence": self.sequence,
