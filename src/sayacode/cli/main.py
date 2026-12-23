@@ -227,7 +227,7 @@ async def amain(
                 if args.json:
                     print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False))
                 else:
-                    print(f"Doctor error: {exc}", file=sys.stderr)
+                    print(_redact(f"Doctor error: {exc}", secret_keys=secret_keys), file=sys.stderr)
                 return 1
         if args.prompt is not None:
             return await _headless(app, args)

@@ -373,3 +373,34 @@ async def test_doctor_output_redacts_configured_key_and_private_key(
     assert "doctor-secret-material" not in output
     assert "[已移除凭据]" in output
     assert "[已移除私钥]" in output
+
+
+async def test_doctor_error_plain_text_redacts_configured_key_and_private_key(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configured = "configured-doctor-error-secret-321"
+
+    class Memory:
+        def _configured_keys(self) -> tuple[str, ...]:
+            return (configured,)
+
+    class App:
+        memory = Memory()
+
+        def _doctor(self, bundle: str) -> dict[str, object]:
+            raise RuntimeError(
+                f"key={configured} "
+                "-----BEGIN OPENSSH PRIVATE KEY-----\ndoctor-error-material"
+            )
+
+    code = await amain(
+        ["--workspace", str(tmp_path), "--doctor"],
+        app_factory=lambda _: App(),
+    )
+    err = capsys.readouterr().err
+    assert code == 1
+    assert configured not in err
+    assert "doctor-error-material" not in err
+    assert "[已移除凭据]" in err
+    assert "[已移除私钥]" in err
