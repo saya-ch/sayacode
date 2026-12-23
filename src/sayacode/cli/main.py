@@ -220,7 +220,7 @@ async def amain(
                 if args.json:
                     print(json.dumps(_redact(result, secret_keys=secret_keys), ensure_ascii=False, default=str))
                 else:
-                    print(_format_result(result))
+                    print(_redact(_format_result(result), secret_keys=secret_keys))
                 return 0 if _run_ok(result) else 1
             except Exception as exc:
                 payload = {"ok": False, "error": str(exc), "error_type": type(exc).__name__}

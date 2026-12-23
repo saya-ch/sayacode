@@ -125,7 +125,10 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
                 elif output_format == "json":
                     print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False))
                 else:
-                    print(f"Skill error: {payload['error']}", file=sys.stderr)
+                    print(
+                        _redact(f"Skill error: {payload['error']}", secret_keys=secret_keys),
+                        file=sys.stderr,
+                    )
                 return 2
         if output_format == "jsonl":
             writer = JsonlWriter(sys.stdout, secret_keys=secret_keys)
@@ -239,9 +242,10 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
             payload.setdefault("ok", code == 0)
             print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False, default=str))
         elif code == 0:
-            print(_response_text(payload))
+            print(_redact(_response_text(payload), secret_keys=secret_keys))
         else:
-            print(_response_text(payload) or _format_result(payload), file=sys.stderr)
+            text = _response_text(payload) or _format_result(payload)
+            print(_redact(text, secret_keys=secret_keys), file=sys.stderr)
         return code
     except Exception as exc:
         payload = {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
@@ -252,5 +256,5 @@ async def _headless(app: Any, args: argparse.Namespace) -> int:
         elif output_format == "json":
             print(json.dumps(_redact(payload, secret_keys=secret_keys), ensure_ascii=False))
         else:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(_redact(f"Error: {exc}", secret_keys=secret_keys), file=sys.stderr)
         return 1
