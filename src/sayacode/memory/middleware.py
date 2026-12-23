@@ -16,14 +16,13 @@ from ..config import MemoryConfig, Profile
 from .records import MemoryRecord, MemoryScope
 from .repository import MemoryRepository
 from .retrieval import MemoryMatch, MemoryRetriever
+from .turns import is_internal_message
 
 
 def _current_query(state: Mapping[str, Any]) -> str:
     """从原生消息状态取最后一条真实用户任务。"""
     for message in reversed(state.get("messages", ())):
-        if isinstance(message, HumanMessage) and not message.additional_kwargs.get(
-            "sayacode_source"
-        ):
+        if isinstance(message, HumanMessage) and not is_internal_message(message):
             return str(message.content)
     return ""
 
@@ -138,10 +137,13 @@ class MemoryRetrievalMiddleware(AgentMiddleware):
                 index
                 for index in range(len(messages) - 1, -1, -1)
                 if isinstance(messages[index], HumanMessage)
-                and not messages[index].additional_kwargs.get("sayacode_source")
+                and not is_internal_message(messages[index])
             ),
             len(messages),
         )
+        if position == 0 and messages:
+            # 协议要求首条为 user；插到首条用户消息之后保持配对工具调用合法。
+            position = 1
         messages[position:position] = read_pair
         return await handler(request.override(messages=messages))
 

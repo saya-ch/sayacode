@@ -13,6 +13,7 @@ from langchain_core.tools import BaseTool
 from ..tools.metadata import annotate_tool
 from .privacy import contains_secret
 from .records import MemoryScope, MemorySource
+from .turns import is_internal_message
 
 if TYPE_CHECKING:
     from ..application import SayacodeApp
@@ -210,7 +211,7 @@ def memory_tools(app: SayacodeApp) -> list[BaseTool]:
                 for message in state.get("messages", ())
                 if isinstance(message, HumanMessage)
                 and str(message.id or "") == human_id
-                and not message.additional_kwargs.get("sayacode_source")
+                and not is_internal_message(message)
             ),
             None,
         )

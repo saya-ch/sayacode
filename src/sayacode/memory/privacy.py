@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections.abc import Iterable
@@ -30,6 +31,28 @@ _TOKEN = re.compile(
     r"\b(?:sk[-_][A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16})\b"
 )
+
+
+def parse_tool_result(content: object) -> dict[str, object] | None:
+    """兼容 dict、JSON 字符串和 Python repr 三种工具结果形态。"""
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
+    text = content.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed
+    try:
+        parsed = ast.literal_eval(text)
+    except (ValueError, SyntaxError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def redact_secrets(text: str, configured_keys: Iterable[str] = ()) -> str:
@@ -79,15 +102,10 @@ def extraction_evidence(
     for source_id, message in zip(evidence.source_ids, evidence.messages, strict=True):
         if isinstance(message, ToolMessage) and _sensitive_read(message, evidence):
             continue
-        if not isinstance(message.content, str):
-            continue
         if isinstance(message, ToolMessage) and message.name == "execute_command_tool":
             # Shell 输出可能包含任意工作站凭据；整理模型只需要成败元数据。
-            try:
-                result = json.loads(message.content)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(result, dict):
+            result = parse_tool_result(message.content)
+            if result is None:
                 continue
             body = json.dumps(
                 {
@@ -97,6 +115,8 @@ def extraction_evidence(
                 ensure_ascii=False,
             )
             selected.append((source_id, message.model_copy(update={"content": body})))
+            continue
+        if not isinstance(message.content, str):
             continue
         limit = 8192 if message.type == "human" else 4096
         body = redact_secrets(message.content, configured_keys)
@@ -114,4 +134,4 @@ def extraction_evidence(
     )
 
 
-__all__ = ["contains_secret", "extraction_evidence", "redact_secrets"]
+__all__ = ["contains_secret", "extraction_evidence", "parse_tool_result", "redact_secrets"]

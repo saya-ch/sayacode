@@ -58,16 +58,16 @@ export function GlobalPreferences({
   const { t } = useI18n();
   const [advanced, setAdvanced] = useState<Advanced>({
     output_limit_bytes: 65536,
-    task_notice_limit_bytes: 65536,
-    max_consecutive_wakes: 8,
+    task_notice_limit_bytes: 16384,
+    max_consecutive_wakes: 3,
     shutdown_grace_seconds: 10,
   });
   useEffect(() => {
     if (!state.settings) return;
     setAdvanced({
       output_limit_bytes: state.settings.output_limit_bytes ?? 65536,
-      task_notice_limit_bytes: state.settings.task_notice_limit_bytes ?? 65536,
-      max_consecutive_wakes: state.settings.max_consecutive_wakes ?? 8,
+      task_notice_limit_bytes: state.settings.task_notice_limit_bytes ?? 16384,
+      max_consecutive_wakes: state.settings.max_consecutive_wakes ?? 3,
       shutdown_grace_seconds: state.settings.shutdown_grace_seconds ?? 10,
     });
   }, [

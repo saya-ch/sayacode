@@ -6,6 +6,8 @@ import asyncio
 from pathlib import Path
 
 import httpx
+import pytest
+from langchain_core.messages import AIMessage
 
 from sayacode.config import ConfigRepository
 from sayacode.host.application import WebHost
@@ -156,5 +158,90 @@ async def test_removed_model_still_allows_checkpoint_history_read(tmp_path: Path
         assert checkpoints
         assert max(item["message_count"] for item in checkpoints) >= 2
         assert (await reopened.thread_snapshot(thread_id))["messages"][-1]["text"] == "done"
+        await reopened.set_trust(thread_id, "read_only")
+        assert (await reopened.thread_snapshot(thread_id))["trust_level"] == "read_only"
+    finally:
+        await reopened.aclose()
+
+
+
+async def test_hook_audit_filters_by_workspace(tmp_path: Path) -> None:
+    host = await _configured_host(tmp_path)
+    second_dir = tmp_path / "second"
+    second_dir.mkdir()
+    try:
+        assert host.initial_workspace_id is not None
+        second = await host.create_workspace(str(second_dir), "Second")
+        first_app = await host._app_for_workspace(host.initial_workspace_id)
+        second_app = await host._app_for_workspace(second["id"])
+        await first_app.audit.append(
+            "hook",
+            thread_id=first_app.session_id,
+            details={
+                "event": "PreToolUse",
+                "name": "first-hook",
+                "source": "user",
+                "workspace": str(first_app.workspace),
+            },
+        )
+        await second_app.audit.append(
+            "hook",
+            thread_id=second_app.session_id,
+            details={
+                "event": "PreToolUse",
+                "name": "second-hook",
+                "source": "user",
+                "workspace": str(second_app.workspace),
+            },
+        )
+        first_rows = await host.hook_audit(host.initial_workspace_id)
+        second_rows = await host.hook_audit(second["id"])
+        assert [row["name"] for row in first_rows] == ["first-hook"]
+        assert [row["name"] for row in second_rows] == ["second-hook"]
+    finally:
+        await host.aclose()
+
+
+
+async def test_missing_model_with_pending_approval_still_blocks_trust_switch(
+    tmp_path: Path,
+) -> None:
+    host = await _configured_host(tmp_path)
+    try:
+        identity = host.initial_workspace_id
+        assert identity is not None
+        app = await host._app_for_workspace(identity)
+        app.model_override = ContractModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "write_file",
+                            "args": {"path": "needs-approval.txt", "content": "x"},
+                            "id": "approval-call",
+                        }
+                    ],
+                )
+            ]
+        )
+        thread_id = app.session_id
+        await host.start_run(thread_id, "需要审批的写入")
+        await asyncio.wait_for(host._runs[thread_id].task, timeout=15)
+        assert (await host.thread_snapshot(thread_id))["pending_approval"] is not None
+    finally:
+        await host.aclose()
+
+    repository = ConfigRepository(tmp_path / "state")
+    config = await repository.load()
+    config.default_profile = None
+    config.profiles.clear()
+    await repository.save(config)
+
+    reopened = await WebHost.open(tmp_path / "workspace", home=tmp_path / "state")
+    try:
+        with pytest.raises(RuntimeError, match="无法核验现有检查点|待审批"):
+            await reopened.set_trust(thread_id, "read_only")
+        assert (await reopened.thread_snapshot(thread_id))["trust_level"] != "read_only"
     finally:
         await reopened.aclose()

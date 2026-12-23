@@ -284,3 +284,20 @@ async def test_status_property_failure_does_not_break_diagnostics(tmp_path: Path
     details = (await audit.list())[0]["details"]
     assert details == {"error_type": "StatusFailure", "error_chain": ["StatusFailure"]}
     assert "private-" not in audit.path.read_text(encoding="utf-8")
+
+
+
+async def test_audit_file_rotates_when_exceeding_size_limit(tmp_path: Path) -> None:
+    audit = AuditLog(tmp_path / "audit.jsonl", max_bytes=400)
+    for index in range(12):
+        await audit.append("run.completed", run_id=str(index))
+    backup = tmp_path / "audit.jsonl.1"
+    assert backup.is_file()
+    assert audit.path.stat().st_size <= 400
+    rows = await audit.list(limit=100)
+    assert rows and rows[-1]["run_id"] == "11"
+    backup_rows = [
+        json.loads(line) for line in backup.read_text(encoding="utf-8").splitlines() if line
+    ]
+    assert backup_rows
+    assert int(backup_rows[-1]["run_id"]) < 11

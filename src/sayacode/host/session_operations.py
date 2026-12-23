@@ -18,6 +18,7 @@ from ..tasks.manager import TASK_NAMESPACE
 from ..tasks.records import TaskRecord
 from ..tools import tool_catalog
 from ..tools.search import WorkspaceFileSearchMiddleware
+from ..tools.shell import close_background_commands
 from .events import EventHub
 from .workspaces import browse_directory, workspace_id
 
@@ -148,6 +149,11 @@ class SessionOperations:
                 app = await self._app_for_thread(thread_id)
                 descendants = await self._session_descendants(app, thread_id)
                 ids = {thread_id, *(item.thread_id for item in descendants)}
+                for removed_thread in ids:
+                    await app.memory.learning.revoke_pending(thread_id=removed_thread)
+                    await close_background_commands(session_id=removed_thread)
+                for item in descendants:
+                    await close_background_commands(task_id=item.task_id)
                 identity = workspace_id(app.workspace)
                 active_key = _workspace_key(app.workspace)
                 active = await app.runtime.store.aget(("active_sessions",), active_key)
@@ -355,6 +361,7 @@ class SessionOperations:
 
     async def hook_audit(self, workspace_id: str) -> list[dict[str, Any]]:
         app = await self._app_for_workspace(workspace_id)
+        expected = str(app.workspace)
         rows = await app.audit.list(limit=200)
         return [
             {
@@ -363,7 +370,9 @@ class SessionOperations:
                 **(row.get("details") or {}),
             }
             for row in rows
-            if row.get("event") == "hook" and isinstance(row.get("details"), dict)
+            if row.get("event") == "hook"
+            and isinstance(row.get("details"), dict)
+            and row["details"].get("workspace") == expected
         ]
 
     async def session_memory_settings(

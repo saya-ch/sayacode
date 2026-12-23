@@ -198,14 +198,10 @@ class WorktreeManager:
         _run_git(repo_root, "apply", "--binary", "-", input_bytes=raw)
         return {"applied": True, "delivery": delivery}
 
-    def remove(self, record: TaskRecord) -> None:
-        """做什么，删掉隔离工作树，删前先卡交付是否干净。
-
-        参数与返回，入参是任务档案，无返回。
-        调用约束，有忽略文件残留不可删，有未合差异不可删。
-        坑点是删前会反向校验补丁可逆，删后分支和目录一起没。"""
+    def _removal_context(self, record: TaskRecord) -> tuple[Path, Path, str]:
+        """校验清理条件并返回仓库根、工作树根与待校验补丁。"""
         if not record.worktree_root:
-            return
+            return Path(), Path(), ""
         root = Path(record.worktree_root).resolve()
         self._assert_managed(root)
         delivery = self.inspect(record)
@@ -231,7 +227,25 @@ class WorktreeManager:
                 "-",
                 input_bytes=patch.encode("utf-8", "surrogateescape"),
             )
+        return repo_root, root, patch
+
+    def ensure_removable(self, record: TaskRecord) -> None:
+        """只校验工作树当前是否允许清理，不停止进程或删除文件。"""
+        self._removal_context(record)
+
+    def remove(self, record: TaskRecord) -> None:
+        """做什么，删掉隔离工作树，删前先卡交付是否干净。
+
+        参数与返回，入参是任务档案，无返回。
+        调用约束，有忽略文件残留不可删，有未合差异不可删。
+        坑点是删前会反向校验补丁可逆，删后分支和目录一起没。"""
+        if not record.worktree_root:
+            return
+        repo_root, root, _patch = self._removal_context(record)
         _run_git(repo_root, "worktree", "remove", "--force", str(root))
+        expected_branch = f"sayacode/task-{record.task_id}"
+        if (record.branch or expected_branch) == expected_branch:
+            _run_git(repo_root, "branch", "-D", expected_branch, check=False)
 
     def _snapshot_commit(self, repo_root: Path, task_id: str) -> str:
         """做什么，用当前改动建临时提交，含暂存未暂存和未跟踪文件。

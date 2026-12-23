@@ -15,6 +15,12 @@ from typing_extensions import NotRequired
 from ..agent.context import AgentContext
 
 
+def is_internal_message(message: Any) -> bool:
+    """只把 Agent Inbox 注入视为内部来源；Web 队列消息仍是真实用户输入。"""
+    extras = getattr(message, "additional_kwargs", None)
+    return isinstance(extras, Mapping) and extras.get("sayacode_source") == "agent_inbox"
+
+
 class MemoryTurnState(AgentState):
     """保存本轮来源身份和当时的学习设置，由 checkpoint 持久化。"""
 
@@ -39,7 +45,7 @@ class MemoryTurnMiddleware(AgentMiddleware):
         for message in reversed(messages):
             if not isinstance(message, HumanMessage):
                 continue
-            if message.additional_kwargs.get("sayacode_source"):
+            if is_internal_message(message):
                 continue
             last_user = message
             break
@@ -73,4 +79,4 @@ class MemoryTurnMiddleware(AgentMiddleware):
         }
 
 
-__all__ = ["MemoryTurnMiddleware", "MemoryTurnState"]
+__all__ = ["MemoryTurnMiddleware", "MemoryTurnState", "is_internal_message"]

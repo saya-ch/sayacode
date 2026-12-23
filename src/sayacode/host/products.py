@@ -52,6 +52,12 @@ def _memory_view(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _probe_error(error: Exception, profile: Profile) -> str:
+    if isinstance(error, TimeoutError):
+        return "模型探测超时（60 秒）"
+    return _model_error_message(error, profile)
+
+
 def _write_project_server(path: Path, name: str, config: dict[str, Any] | None) -> None:
     """在现有 `.mcp.json` 格式内原子改一个服务，保留其他字段。"""
     original: dict[str, Any] = {}
@@ -144,15 +150,25 @@ class ProductOperations:
 
     async def create_profile(self, values: Mapping[str, Any]) -> dict[str, Any]:
         values = dict(values)
-        name = values.pop("name", None) or _new_profile_name(
-            str(values["model_id"]), self.config.profiles
-        )
+        raw_name = values.pop("name", None)
+        if raw_name is None:
+            name = _new_profile_name(str(values["model_id"]), self.config.profiles)
+        else:
+            name = str(raw_name).strip()
+            if not name:
+                raise ValueError("模型配置名称不能为空")
         if name in self.config.profiles:
             raise ValueError(f"模型配置已存在：{name}")
         profile = Profile(name=name, **values)
+        previous_default = self.config.default_profile
         self.config.profiles[name] = profile
         self.config.default_profile = self.config.default_profile or name
-        await self.repository.save(self.config)
+        try:
+            await self.repository.save(self.config)
+        except Exception:
+            self.config.profiles.pop(name, None)
+            self.config.default_profile = previous_default
+            raise
         self._invalidate_handles()
         return _profile_view(profile)
 
@@ -160,9 +176,15 @@ class ProductOperations:
         profile = self.config.profile(name)
         fields = asdict(profile)
         fields.update(values)
+        if "name" in values and str(values["name"]).strip() != name:
+            raise ValueError("模型配置不支持直接改名；请新建配置")
         replacement = Profile.from_dict(fields)
         self.config.profiles[name] = replacement
-        await self.repository.save(self.config)
+        try:
+            await self.repository.save(self.config)
+        except Exception:
+            self.config.profiles[name] = profile
+            raise
         self._invalidate_handles()
         return _profile_view(replacement)
 
@@ -182,7 +204,7 @@ class ProductOperations:
             response = await asyncio.wait_for(model.ainvoke("Reply with exactly: OK"), timeout=60)
             result["text"] = bool(_message_text(response).strip())
         except Exception as error:
-            result["errors"]["text"] = _model_error_message(error, profile)
+            result["errors"]["text"] = _probe_error(error, profile)
             return result
 
         @tool
@@ -200,14 +222,15 @@ class ProductOperations:
                 for call in getattr(response, "tool_calls", [])
             )
         except Exception as error:
-            result["errors"]["tool_calling"] = _model_error_message(error, profile)
+            result["errors"]["tool_calling"] = _probe_error(error, profile)
         try:
             chunks = []
-            async for chunk in model.astream("Reply with exactly: OK"):
-                chunks.append(_message_text(chunk))
+            async with asyncio.timeout(60):
+                async for chunk in model.astream("Reply with exactly: OK"):
+                    chunks.append(_message_text(chunk))
             result["stream"] = bool("".join(chunks).strip())
         except Exception as error:
-            result["errors"]["stream"] = _model_error_message(error, profile)
+            result["errors"]["stream"] = _probe_error(error, profile)
         result["ok"] = all(result[key] for key in ("text", "tool_calling", "stream"))
         return result
 
@@ -221,10 +244,20 @@ class ProductOperations:
     async def delete_profile(self, name: str) -> dict[str, Any]:
         if name not in self.config.profiles:
             raise KeyError(name)
-        del self.config.profiles[name]
+        removed = self.config.profiles.pop(name)
+        previous_default = self.config.default_profile
+        previous_memory_profile = self.config.memory.model_profile
         if self.config.default_profile == name:
             self.config.default_profile = next(iter(self.config.profiles), None)
-        await self.repository.save(self.config)
+        if self.config.memory.model_profile == name:
+            self.config.memory.model_profile = None
+        try:
+            await self.repository.save(self.config)
+        except Exception:
+            self.config.profiles[name] = removed
+            self.config.default_profile = previous_default
+            self.config.memory.model_profile = previous_memory_profile
+            raise
         self._invalidate_handles()
         return {"active_profile": self.config.default_profile}
 
@@ -372,6 +405,10 @@ class ProductOperations:
         # 记忆服务实现撤销与待处理来源重启，不能直接改 Config 字段。
         app = await self._app_for_workspace(workspace_id)
         result = await app.memory.settings(dict(patch))
+        if result.get("enabled") and ("enabled" in patch or patch.get("learn") == "auto"):
+            for other in getattr(self, "_apps", {}).values():
+                if other is not app:
+                    await other.memory.resume_pending()
         self._invalidate_handles()
         return result
 

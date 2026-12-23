@@ -141,6 +141,14 @@ class TaskActionResult(ApiModel):
     result: str | None = None
 
 
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+    "worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+
+
 def create_web_app(
     host: WebHostProtocol, static_dir: Path, attachments: AttachmentStore | None = None
 ) -> FastAPI:
@@ -171,6 +179,7 @@ def create_web_app(
         response: Response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = _CONTENT_SECURITY_POLICY
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         elif request.url.path.startswith("/assets/"):

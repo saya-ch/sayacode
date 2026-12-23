@@ -53,6 +53,7 @@ from .prompts import (
 from .sessions import _workspace_key
 from .tasks import (
     AgentMessage,
+    TaskError,
     TaskInbox,
     TaskInboxMiddleware,
     TaskManager,
@@ -132,6 +133,7 @@ class SayacodeApp:
             WorktreeManager(paths.worktrees),
             on_update=self._on_task_update,
             on_settled=self._on_task_settled,
+            on_cleanup=self._cleanup_removed_task_workspace,
         )
         self.task_inbox = TaskInbox(
             runtime.store,
@@ -327,13 +329,33 @@ class SayacodeApp:
                 watcher.cancel()
             if watchers:
                 await asyncio.gather(*watchers, return_exceptions=True)
+            try:
+                records = await self.tasks.list(workspace=self.workspace)
+            except Exception:
+                records = []
+            for record in records:
+                await close_background_commands(
+                    session_id=record.thread_id,
+                    task_id=record.task_id,
+                    workspace=record.task_workspace,
+                )
             await close_background_commands(workspace=self.workspace)
             await self.mcp.close()
             if self._owns_runtime:
                 await self.runtime.close()
 
+    async def _cleanup_removed_task_workspace(self, record: TaskRecord) -> None:
+        workspace = record.task_workspace or record.worktree_root
+        if workspace:
+            await self.mcp.close_workspace(Path(workspace))
+
     async def _audit_hook(
-        self, result: HookResult, *, thread_id: str | None = None, task_id: str | None = None
+        self,
+        result: HookResult,
+        *,
+        thread_id: str | None = None,
+        task_id: str | None = None,
+        workspace: Path | None = None,
     ) -> None:
         await self.audit.append(
             "hook",
@@ -347,6 +369,7 @@ class SayacodeApp:
                 "blocked": result.blocked,
                 "stdout_characters": len(result.stdout),
                 "stderr_characters": len(result.stderr),
+                "workspace": str((workspace or self.workspace).expanduser().resolve()),
             },
         )
 
@@ -633,11 +656,12 @@ class SayacodeApp:
             memory_learning_enabled=session_memory["learn"] == "auto",
         )
         if context.memory_learning_enabled:
-            memory_profile = (
-                self.config.profile(self.config.memory.model_profile)
-                if self.config.memory.model_profile
-                else profile
-            )
+            memory_profile = profile
+            configured_memory_profile = self.config.memory.model_profile
+            if configured_memory_profile:
+                candidate = self.config.profiles.get(configured_memory_profile)
+                if candidate is not None:
+                    memory_profile = candidate
             context = replace(
                 context,
                 memory_profile_name=memory_profile.name,
@@ -683,7 +707,10 @@ class SayacodeApp:
                         context.workspace,
                         state_home=self.paths.home,
                         audit=lambda result: self._audit_hook(
-                            result, thread_id=thread_id, task_id=task_id
+                            result,
+                            thread_id=thread_id,
+                            task_id=task_id,
+                            workspace=context.workspace,
                         ),
                         trust_origin=self.workspace,
                     )
@@ -698,6 +725,10 @@ class SayacodeApp:
                 additional_tools=mcp_tools,
                 interrupt_on=approval.interrupt_on,
                 extra_middleware=[
+                    TaskInboxMiddleware(
+                        self.task_inbox.pending,
+                        self.task_inbox.acknowledge,
+                    ),
                     MemoryTurnMiddleware(),
                     MemoryRetrievalMiddleware(
                         self.memory.repository,
@@ -706,10 +737,6 @@ class SayacodeApp:
                         on_retrieved=self.memory.record_references,
                     ),
                     SkillsMiddleware(self.skills, max_active_bytes=skill_budget_bytes(profile)),
-                    TaskInboxMiddleware(
-                        self.task_inbox.pending,
-                        self.task_inbox.acknowledge,
-                    ),
                     *hook_middleware,
                     PolicyMiddleware(),
                     MCPOutputMiddleware(self.paths.outputs, limit=context.output_limit_bytes),
@@ -992,7 +1019,7 @@ class SayacodeApp:
             seen.add(current)
             try:
                 record = await self.tasks.get(current.removeprefix("task-"))
-            except KeyError:
+            except (KeyError, TaskError):
                 break
             if not record.parent_thread_id:
                 break
@@ -1036,9 +1063,11 @@ class SayacodeApp:
             else None
         )
         parent_profile = await self._effective_profile(selected_parent, inherited_parent)
-        selected_profile = (
-            self.config.profile(profile_name) if profile_name else parent_profile
-        )
+        selected_profile = parent_profile
+        if profile_name:
+            configured = self.config.profiles.get(profile_name)
+            if configured is not None:
+                selected_profile = configured
         family_root = await self._root_thread_id(selected_parent)
         async with self._family_lock_for(family_root):
             root = await self.runtime.get_thread(family_root)

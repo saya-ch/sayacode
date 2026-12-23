@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from collections import deque
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 
 _SECRET = re.compile(r"(?:api[_-]?key|secret|password|credential|authorization|token)$", re.I)
 _WRITE_LOCK = Lock()
+_MAX_AUDIT_BYTES = 8 * 1024 * 1024
 
 
 def _redact(value: Any, key: str = "") -> Any:
@@ -36,9 +38,10 @@ def _redact(value: Any, key: str = "") -> Any:
 class AuditLog:
     """轻量可查的审计投影，执行真相仍在图状态中。文件是按行追加的流水，一个事件一行。字段含义是编号加时间加事件名加会话加任务加运行编号加脱敏后的详情。"""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, max_bytes: int = _MAX_AUDIT_BYTES) -> None:
         """记住审计文件位置，不建文件。传入路径，返回无。真正建目录写文件在追加时做。"""
         self.path = Path(path).expanduser().resolve()
+        self.max_bytes = max_bytes
 
     async def append(
         self,
@@ -56,11 +59,21 @@ class AuditLog:
         return row
 
     def _append_row(self, row: dict[str, Any]) -> None:
-        """同一进程内串行追加，避免并发回调覆盖同一文件的记录。"""
+        """同一进程内串行追加，超限时轮转到单个备份文件避免无限增长。"""
+        line = json.dumps(row, ensure_ascii=False, default=str) + "\n"
         with _WRITE_LOCK:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if (
+                    self.max_bytes > 0
+                    and self.path.exists()
+                    and self.path.stat().st_size + len(line.encode("utf-8")) > self.max_bytes
+                ):
+                    os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+            except OSError:
+                pass
             with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+                handle.write(line)
 
     def append_sync(
         self,

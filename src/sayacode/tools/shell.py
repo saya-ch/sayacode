@@ -166,6 +166,7 @@ async def _run_process(
 class _BackgroundJob:
     job_id: str
     session_id: str
+    task_id: str
     workspace: str
     command: str
     cwd: str
@@ -229,6 +230,7 @@ class BackgroundCommandManager:
 
     async def start(self, command: str, runtime: ToolRuntime[Any], cwd: str = ".") -> dict[str, Any]:
         session_id = str(context_value(runtime.context, "session_id", ""))
+        task_id = str(context_value(runtime.context, "task_id", "") or "")
         if not session_id:
             raise ValueError("session_id is required to start a background command")
         if self._active_count(session_id) >= _MAX_BACKGROUND_JOBS_PER_SESSION:
@@ -262,6 +264,7 @@ class BackgroundCommandManager:
         record = _BackgroundJob(
             job_id=job_id,
             session_id=session_id,
+            task_id=task_id,
             workspace=workspace,
             command=command,
             cwd=str(directory),
@@ -351,14 +354,19 @@ class BackgroundCommandManager:
         }
 
     async def close(
-        self, session_id: str | None = None, workspace: Path | str | None = None
+        self,
+        session_id: str | None = None,
+        workspace: Path | str | None = None,
+        task_id: str | None = None,
     ) -> None:
         workspace_key = str(Path(workspace).expanduser().resolve()) if workspace is not None else None
+        no_filter = session_id is None and workspace_key is None and task_id is None
         targets = [
             item
             for item in list(self._jobs.values())
-            if (session_id is None and workspace_key is None)
+            if no_filter
             or (session_id is not None and item.session_id == session_id)
+            or (task_id is not None and item.task_id == task_id)
             or (workspace_key is not None and item.workspace == workspace_key)
         ]
         for item in targets:
@@ -372,10 +380,14 @@ _BACKGROUND_COMMANDS = BackgroundCommandManager()
 
 
 async def close_background_commands(
-    session_id: str | None = None, workspace: Path | str | None = None
+    session_id: str | None = None,
+    workspace: Path | str | None = None,
+    task_id: str | None = None,
 ) -> None:
-    """停止并清理指定会话、工作区或全部的后台命令进程。"""
-    await _BACKGROUND_COMMANDS.close(session_id=session_id, workspace=workspace)
+    """停止并清理指定会话、任务、工作区或全部的后台命令进程。"""
+    await _BACKGROUND_COMMANDS.close(
+        session_id=session_id, workspace=workspace, task_id=task_id
+    )
 
 
 @tool

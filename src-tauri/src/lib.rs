@@ -107,7 +107,23 @@ struct BackendHandle {
 
 impl Backend {
     fn stop(&self) {
-        if let Some(mut handle) = self.0.lock().unwrap().take() {
+        let handle = self.0.lock().unwrap().take();
+        if let Some(mut handle) = handle {
+            #[cfg(not(windows))]
+            {
+                // Unix 上先发 SIGTERM 等待后端排空检查点，超时再强制结束。
+                let _ = Command::new("kill")
+                    .arg("-TERM")
+                    .arg(handle.child.id().to_string())
+                    .status();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while std::time::Instant::now() < deadline {
+                    if let Ok(Some(_)) = handle.child.try_wait() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
             let _ = handle.child.kill();
             let _ = handle.child.wait();
         }
@@ -295,7 +311,19 @@ async fn check_for_update(app: AppHandle) {
     app.state::<Backend>().stop();
     match update.download_and_install(|_, _| {}, || {}).await {
         Ok(()) => app.restart(),
-        Err(e) => show_error(&app, &format!("更新失败：{e}")),
+        Err(e) => {
+            // 安装失败后恢复后端连接，避免窗口停留在已失效页面。
+            let message = match start_backend(&app) {
+                Ok(url) => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.navigate(url);
+                    }
+                    format!("更新失败：{e}")
+                }
+                Err(restart_error) => format!("更新失败：{e}；后端未能重启：{restart_error}"),
+            };
+            show_error(&app, &message);
+        }
     }
 }
 

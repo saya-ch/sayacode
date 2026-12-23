@@ -169,6 +169,7 @@ class MCPRegistry:
         self.invalidate = invalidate
         self._stack = AsyncExitStack()
         self._task_stacks: dict[str, tuple[AsyncExitStack, list[BaseTool]]] = {}
+        self._stack_lock = asyncio.Lock()
         self.tools: list[BaseTool] = []
         self.error: str | None = None
 
@@ -179,9 +180,22 @@ class MCPRegistry:
         先关子工作区缓存，再关主工作区常驻栈。
         调用约束是关闭后实例仍可重载，不可复用旧工具。
         坑点是关闭顺序与创建顺序相反，避免残留连接。"""
-        for stack, _ in self._task_stacks.values():
-            await stack.aclose()
-        await self._stack.aclose()
+        async with self._stack_lock:
+            for stack, _ in self._task_stacks.values():
+                await stack.aclose()
+            self._task_stacks.clear()
+            await self._stack.aclose()
+            self._stack = AsyncExitStack()
+
+    async def close_workspace(self, workspace: Path | str) -> None:
+        """关闭并移除指定子工作区缓存的 MCP 进程栈。"""
+        key = str(Path(workspace).expanduser().resolve())
+        async with self._stack_lock:
+            cached = self._task_stacks.pop(key, None)
+            if cached is not None:
+                await cached[0].aclose()
+        if cached is not None:
+            self.invalidate()
 
     def _project_servers(self, workspace: Path | None = None) -> dict[str, dict[str, Any]]:
         """读取项目级服务声明，缺失或损坏时返回空字典。"""
@@ -230,25 +244,26 @@ class MCPRegistry:
         坑点是新建失败会关闭刚建的栈，不会留下半开进程。"""
         if workspace == self.workspace:
             return self.tools
-        key = str(workspace)
-        cached = self._task_stacks.get(key)
-        if cached is not None:
-            return cached[1]
-        servers = self._config_for(workspace)
-        if not servers:
-            return []
-        from langchain.mcp import MCPAdapter
+        key = str(Path(workspace).expanduser().resolve())
+        async with self._stack_lock:
+            cached = self._task_stacks.get(key)
+            if cached is not None:
+                return cached[1]
+            servers = self._config_for(workspace)
+            if not servers:
+                return []
+            from langchain.mcp import MCPAdapter
 
-        stack = AsyncExitStack()
-        try:
-            adapter = MCPAdapter({"mcpServers": servers})
-            await stack.enter_async_context(adapter)
-            tools = namespace_mcp_tools(await adapter.list_tools())
-        except BaseException:
-            await stack.aclose()
-            raise
-        self._task_stacks[key] = (stack, tools)
-        return tools
+            stack = AsyncExitStack()
+            try:
+                adapter = MCPAdapter({"mcpServers": servers})
+                await stack.enter_async_context(adapter)
+                tools = namespace_mcp_tools(await adapter.list_tools())
+            except BaseException:
+                await stack.aclose()
+                raise
+            self._task_stacks[key] = (stack, tools)
+            return tools
 
     async def reload(self) -> list[BaseTool]:
         """重建主工作区全部进程并刷新工具列表。
@@ -259,28 +274,29 @@ class MCPRegistry:
         最后连接合并后配置，失败则记录错误并返回空。
         约束是无论成功失败都会通知上层刷新。
         坑点是旧工具引用在重载后即失效，必须重新获取。"""
-        for stack, _ in self._task_stacks.values():
-            await stack.aclose()
-        self._task_stacks.clear()
-        await self._stack.aclose()
-        self._stack = AsyncExitStack()
-        self.tools = []
-        self.error = None
-        project_servers = self._project_servers()
-        if project_servers and not self.trusted:
-            self.error = "项目 MCP 配置尚未受信；请在 WebUI 的 MCP 设置中信任该工作区"
-        servers = self._config_for(self.workspace)
-        if not servers:
-            self.invalidate()
-            return []
-        try:
-            from langchain.mcp import MCPAdapter
-
-            adapter = MCPAdapter({"mcpServers": servers})
-            await self._stack.enter_async_context(adapter)
-            self.tools = namespace_mcp_tools(await adapter.list_tools())
-        except Exception as exc:
-            self.error = str(exc)
+        async with self._stack_lock:
+            for stack, _ in self._task_stacks.values():
+                await stack.aclose()
+            self._task_stacks.clear()
+            await self._stack.aclose()
+            self._stack = AsyncExitStack()
             self.tools = []
-        self.invalidate()
-        return list(self.tools)
+            self.error = None
+            project_servers = self._project_servers()
+            if project_servers and not self.trusted:
+                self.error = "项目 MCP 配置尚未受信；请在 WebUI 的 MCP 设置中信任该工作区"
+            servers = self._config_for(self.workspace)
+            if not servers:
+                self.invalidate()
+                return []
+            try:
+                from langchain.mcp import MCPAdapter
+
+                adapter = MCPAdapter({"mcpServers": servers})
+                await self._stack.enter_async_context(adapter)
+                self.tools = namespace_mcp_tools(await adapter.list_tools())
+            except Exception as exc:
+                self.error = str(exc)
+                self.tools = []
+            self.invalidate()
+            return list(self.tools)

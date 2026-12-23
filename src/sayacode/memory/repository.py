@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import uuid
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
@@ -25,6 +26,9 @@ from .records import (
     MemorySource,
     MemoryState,
 )
+
+# 同一来源连续失败超过上限后转终态，避免永久占据队列头部。
+MAX_JOB_ATTEMPTS = 3
 
 
 def _now() -> str:
@@ -88,11 +92,21 @@ class MemoryRepository:
         self.home.mkdir(parents=True, exist_ok=True)
         self._locks = self.home / "memory-locks"
         self._locks.mkdir(exist_ok=True)
+        self._scopes_cache: dict[tuple[str, str], tuple[MemoryScope, MemoryScope]] = {}
+        self._scopes_lock = threading.Lock()
 
     def scopes_for(
         self, workspace: str | Path, parent_workspace: str | Path | None = None
     ) -> tuple[MemoryScope, MemoryScope]:
         """同一安装共享用户身份；Git worktree 共享 git-common-dir 身份。"""
+        workspace_path = Path(workspace).expanduser().resolve()
+        project_path = (
+            Path(parent_workspace).expanduser().resolve() if parent_workspace else workspace_path
+        )
+        cache_key = (str(workspace_path), str(project_path))
+        cached = self._scopes_cache.get(cache_key)
+        if cached is not None:
+            return cached
         owner_path = self.home / "memory-owner-id"
         with FileLock(str(self.home / "memory-owner-id.lock"), timeout=10):
             if not owner_path.exists():
@@ -106,12 +120,14 @@ class MemoryRepository:
             owner_id = owner_path.read_text(encoding="ascii").strip()
         if not owner_id:
             raise ValueError("本地记忆身份文件为空")
-        project_path = Path(parent_workspace or workspace).expanduser().resolve()
         common_dir = self._git_common_dir(project_path)
         canonical = common_dir or project_path
         path_key = os.path.normcase(str(canonical))
         project_id = hashlib.sha256(path_key.encode("utf-8")).hexdigest()
-        return MemoryScope("user", owner_id), MemoryScope("project", project_id)
+        result = MemoryScope("user", owner_id), MemoryScope("project", project_id)
+        with self._scopes_lock:
+            self._scopes_cache[cache_key] = result
+        return result
 
     @staticmethod
     def _git_common_dir(workspace: Path) -> Path | None:
@@ -207,6 +223,20 @@ class MemoryRepository:
     def _record_id(scope: MemoryScope, source_ref: str, key: str) -> str:
         material = "\x00".join((*scope.namespace, source_ref, key))
         return "mem-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _assert_unique_subject(
+        state: dict[str, Any], subject: str, *, ignore_id: str | None = None
+    ) -> None:
+        """同一批修订写入后不得留下两条相同主题的非替代记录。"""
+        key = _subject_key(subject)
+        if any(
+            record_id != ignore_id
+            and value["state"] != "replaced"
+            and _subject_key(str(value["subject"])) == key
+            for record_id, value in state["records"].items()
+        ):
+            raise MemoryConflictError("本批次存在重复主题的记忆")
 
     @staticmethod
     def _check_subject_barrier(
@@ -554,18 +584,36 @@ class MemoryRepository:
 
         async with self._lock(scope):
             data = await self._read(scope)
+            cleaned = False
+            for job_id, value in list(data["pending"].items()):
+                if not matches_project(value):
+                    continue
+                expired = value["status"] == "claimed" and _past(value.get("lease_until"))
+                if (
+                    value["status"] in ("pending", "claimed")
+                    and int(value.get("attempts", 0)) >= MAX_JOB_ATTEMPTS
+                    and (value["status"] == "pending" or expired)
+                ):
+                    stale = MemoryJob.from_dict(value)
+                    del data["pending"][job_id]
+                    self._mark_processed(data, stale, "failed")
+                    data["processed"][stale.source.ref]["reason"] = "extract_failed"
+                    cleaned = True
             if any(
                 matches_project(value)
                 and value["status"] == "claimed"
                 and not _past(value.get("lease_until"))
                 for value in data["pending"].values()
             ):
+                if cleaned:
+                    await self._write(scope, data)
                 return None
             available = sorted(
                 (
                     MemoryJob.from_dict(value)
                     for value in data["pending"].values()
                     if matches_project(value)
+                    and int(value.get("attempts", 0)) < MAX_JOB_ATTEMPTS
                     and (
                         value["status"] == "pending"
                         or (value["status"] == "claimed" and _past(value.get("lease_until")))
@@ -574,6 +622,8 @@ class MemoryRepository:
                 key=lambda job: (job.source.order, job.id),
             )
             if not available:
+                if cleaned:
+                    await self._write(scope, data)
                 return None
             current = available[0]
             claimed = replace(
@@ -610,6 +660,28 @@ class MemoryRepository:
                 last_error=_safe_error_code(error),
             )
             data["pending"][job.id] = released.to_dict()
+            await self._write(scope, data)
+            return True
+
+    async def afail(self, scope: MemoryScope, job: MemoryJob, error: str = "failed") -> bool:
+        """把达到重试上限的任务标为终态失败，不再阻塞同作用域后续任务。"""
+        if not job.lease_token:
+            return False
+        async with self._lock(scope):
+            data = await self._read(scope)
+            raw = data["pending"].get(job.id)
+            if raw is None:
+                return False
+            current = MemoryJob.from_dict(raw)
+            if (
+                current.status != "claimed"
+                or current.lease_token != job.lease_token
+                or current.source != job.source
+            ):
+                return False
+            del data["pending"][job.id]
+            self._mark_processed(data, current, "failed")
+            data["processed"][current.source.ref]["reason"] = _safe_error_code(error)
             await self._write(scope, data)
             return True
 
@@ -781,13 +853,20 @@ class MemoryRepository:
                             updated_at=_now(),
                             source_order=source.order,
                         )
+                    if (
+                        revised.state != "replaced"
+                        and _subject_key(revised.subject) != _subject_key(current.subject)
+                    ):
+                        self._assert_unique_subject(updated, revised.subject, ignore_id=current.id)
                     updated["records"][current.id] = revised.to_dict()
                 if change.action in ("insert", "replace"):
                     self._check_subject_barrier(
                         updated, change.subject, source, reaffirmed=change.reaffirmed
                     )
+                    self._assert_unique_subject(updated, change.subject)
+                    subject_key = _subject_key(change.subject)
                     new_id = self._record_id(
-                        scope, job.id, change.candidate_key or f"{index}:{_subject_key(change.subject)}"
+                        scope, job.id, change.candidate_key or f"{index}:{subject_key}"
                     )
                     if new_id in updated["records"]:
                         raise MemoryConflictError("本批次记忆候选标识重复")

@@ -81,3 +81,36 @@ def test_url_aws_and_partial_private_key_are_removed_before_extra_model_request(
     for sample in samples:
         assert contains_secret(sample)
         assert sample not in redact_secrets(sample)
+
+
+def test_tool_result_parser_accepts_dict_json_and_repr() -> None:
+    from sayacode.memory.privacy import parse_tool_result
+
+    payload = {"exit_code": 0, "stdout_bytes": 12}
+    assert parse_tool_result(payload) == payload
+    assert parse_tool_result(json.dumps(payload)) == payload
+    assert parse_tool_result(repr(payload)) == payload
+    assert parse_tool_result("not-a-dict") is None
+
+
+def test_shell_evidence_accepts_repr_and_dict_content() -> None:
+    payload = {
+        "exit_code": 0,
+        "timed_out": False,
+        "stdout": "unrecognized-private-value-123456",
+        "stderr": "",
+        "stdout_bytes": 33,
+        "stderr_bytes": 0,
+    }
+    for content in (repr(payload), payload):
+        tool = ToolMessage(
+            content=content,
+            name="execute_command_tool",
+            tool_call_id="shell-1",
+            id="tool-shell-1",
+        )
+        evidence = TurnEvidence((tool,), ("tool-shell-1",), (), {})
+        safe = extraction_evidence(evidence)
+        assert len(safe.messages) == 1
+        assert '"exit_code": 0' in str(safe.messages[0].content)
+        assert "unrecognized-private-value" not in str(safe.messages[0].content)

@@ -32,13 +32,24 @@ class TaskInboxMiddleware(AgentMiddleware):
         self.loader = loader
         self.acknowledge = acknowledge
 
+    async def abefore_agent(
+        self, state: Mapping[str, Any], runtime: Runtime[Any]
+    ) -> dict[str, Any] | None:
+        """先于记忆轮次标记交付本轮初始消息，再在模型调用边界补充新消息。"""
+        return await self._deliver(state, runtime)
+
     async def abefore_model(
+        self, state: Mapping[str, Any], runtime: Runtime[Any]
+    ) -> dict[str, Any] | None:
+        return await self._deliver(state, runtime)
+
+    async def _deliver(
         self, state: Mapping[str, Any], runtime: Runtime[Any]
     ) -> dict[str, Any] | None:
         thread_id = str(getattr(runtime.context, "session_id", ""))
         if not thread_id:
             return None
-        receipts = list(state.get("inbox_receipts", []))
+        receipts = [str(value) for value in state.get("inbox_receipts", [])]
         received = set(receipts)
         pending = [
             message for message in await self.loader(thread_id) if message.message_id not in received
@@ -81,7 +92,7 @@ class TaskInboxMiddleware(AgentMiddleware):
         message_ids = [message.message_id for message in pending]
         return {
             "messages": messages,
-            "inbox_receipts": [*receipts, *message_ids][-1_000:],
+            "inbox_receipts": list(dict.fromkeys([*receipts, *message_ids])),
         }
 
     async def aafter_model(
@@ -90,6 +101,8 @@ class TaskInboxMiddleware(AgentMiddleware):
         receipts = [str(value) for value in state.get("inbox_receipts", [])]
         if receipts:
             await self.acknowledge(receipts)
+            # 确认成功后清空凭据，避免长期增长导致旧 ID 被截断后重复注入。
+            return {"inbox_receipts": []}
         return None
 
 

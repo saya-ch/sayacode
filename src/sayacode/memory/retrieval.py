@@ -36,10 +36,10 @@ def _not_after_now(value: str | None) -> bool:
 
 def _workspace_file(workspace: Path, relative_path: str) -> Path | None:
     path = Path(relative_path)
-    if path.is_absolute() or ".." in path.parts:
+    if ".." in path.parts:
         return None
     root = workspace.expanduser().resolve()
-    target = (root / path).resolve()
+    target = (path if path.is_absolute() else root / path).resolve()
     return target if target.is_relative_to(root) and target.is_file() else None
 
 

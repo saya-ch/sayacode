@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -713,3 +714,23 @@ def test_worktree_snapshot_preserves_dirty_source_and_delivery_is_explicit(tmp_p
     assert applied["applied"] is True
     assert (source / "delivery.txt").read_text(encoding="utf-8") == "new\n"
 
+
+
+
+async def test_spawn_task_falls_back_to_parent_profile_for_cli_override(tmp_path: Path) -> None:
+    app = await make_app(tmp_path, ScriptedModel(script=[AIMessage(content="child done")]))
+    try:
+        app.profile_override = replace(app.config.profiles["test"], name="command-line")
+        record = await app._spawn_task(
+            "inspect",
+            role="planner",
+            parent_thread_id=app.session_id,
+            profile_name="command-line",
+        )
+        assert record.profile_name == "command-line"
+        assert record.profile_snapshot is not None
+        assert record.profile_snapshot["name"] == "command-line"
+        finished = await app.tasks.wait(record.task_id)
+        assert finished.status == "idle"
+    finally:
+        await app.aclose()

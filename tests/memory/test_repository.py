@@ -703,3 +703,102 @@ async def test_candidates_require_explicit_confirmation(tmp_path: Path) -> None:
         assert confirmed.state == "active"
         assert confirmed.confirmed_at is not None
         assert [item.id for item in await repository.alist(scope)] == [record.id]
+
+
+@pytest.mark.asyncio
+async def test_failed_job_retries_are_bounded_and_next_job_is_claimed(tmp_path: Path) -> None:
+    from sayacode.memory.repository import MAX_JOB_ATTEMPTS
+
+    async with AsyncSqliteStore.from_conn_string(str(tmp_path / "store.sqlite3")) as store:
+        await store.setup()
+        repository = MemoryRepository(store, tmp_path / "home")
+        scope = MemoryScope("project", "project-1")
+        await repository.aenqueue(scope, source(1, kind="assistant"))
+        await repository.aenqueue(scope, source(2, kind="assistant"))
+        for attempt in range(1, MAX_JOB_ATTEMPTS + 1):
+            claimed = await repository.aclaim(scope, "worker")
+            assert claimed is not None
+            assert claimed.source.ref == "turn-1"
+            assert claimed.attempts == attempt
+            if attempt == MAX_JOB_ATTEMPTS:
+                assert await repository.afail(scope, claimed, "extract_failed")
+            else:
+                assert await repository.arelease(scope, claimed, "extract_failed")
+        next_claim = await repository.aclaim(scope, "worker")
+        assert next_claim is not None and next_claim.source.ref == "turn-2"
+        snapshot = await repository.aread(scope)
+        assert snapshot.processed["turn-1"]["status"] == "failed"
+        assert snapshot.processed["turn-1"]["reason"] == "extract_failed"
+
+
+@pytest.mark.asyncio
+async def test_same_batch_duplicate_subject_is_rejected(tmp_path: Path) -> None:
+    async with AsyncSqliteStore.from_conn_string(str(tmp_path / "store.sqlite3")) as store:
+        await store.setup()
+        repository = MemoryRepository(store, tmp_path / "home")
+        scope = MemoryScope("user", "owner-1")
+        await repository.aenqueue(scope, source(1))
+        claimed = await repository.aclaim(scope, "worker")
+        assert claimed is not None
+        snapshot = await repository.aread(scope)
+        changes = [
+            MemoryChange(action="insert", subject="语言", text="用中文", candidate_key="a"),
+            MemoryChange(action="insert", subject=" 语言 ", text="用英文", candidate_key="b"),
+        ]
+        with pytest.raises(MemoryConflictError, match="重复主题"):
+            await repository.acommit(scope, claimed, snapshot, changes)
+        assert (await repository.aread(scope)).pending[claimed.id].status == "claimed"
+
+
+@pytest.mark.asyncio
+async def test_same_batch_update_update_duplicate_subject_is_rejected(tmp_path: Path) -> None:
+    async with AsyncSqliteStore.from_conn_string(str(tmp_path / "store.sqlite3")) as store:
+        await store.setup()
+        repository = MemoryRepository(store, tmp_path / "home")
+        scope = MemoryScope("user", "owner-1")
+        first = await repository.aremember(scope, "主题甲", "内容甲", source(1))
+        second = await repository.aremember(scope, "主题乙", "内容乙", source(2))
+        await repository.aenqueue(scope, source(3))
+        claimed = await repository.aclaim(scope, "worker")
+        assert claimed is not None
+        snapshot = await repository.aread(scope)
+        changes = [
+            MemoryChange(action="update", record_id=first.id, subject="统一主题", text="内容甲改"),
+            MemoryChange(action="update", record_id=second.id, subject="统一主题", text="内容乙改"),
+        ]
+        with pytest.raises(MemoryConflictError, match="重复主题"):
+            await repository.acommit(scope, claimed, snapshot, changes)
+        state = await repository.aread(scope)
+        assert state.pending[claimed.id].status == "claimed"
+        assert {record.id: record.subject for record in state.records.values()} == {
+            first.id: "主题甲",
+            second.id: "主题乙",
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["insert-first", "update-first"])
+async def test_same_batch_insert_update_duplicate_subject_is_rejected(
+    tmp_path: Path, order: str
+) -> None:
+    async with AsyncSqliteStore.from_conn_string(str(tmp_path / "store.sqlite3")) as store:
+        await store.setup()
+        repository = MemoryRepository(store, tmp_path / "home")
+        scope = MemoryScope("user", "owner-1")
+        first = await repository.aremember(scope, "主题甲", "内容甲", source(1))
+        insert = MemoryChange(
+            action="insert", subject="统一主题", text="新内容", candidate_key="new"
+        )
+        update = MemoryChange(
+            action="update", record_id=first.id, subject="统一主题", text="内容甲改"
+        )
+        await repository.aenqueue(scope, source(2))
+        claimed = await repository.aclaim(scope, "worker")
+        assert claimed is not None
+        snapshot = await repository.aread(scope)
+        changes = [insert, update] if order == "insert-first" else [update, insert]
+        with pytest.raises(MemoryConflictError, match="重复主题"):
+            await repository.acommit(scope, claimed, snapshot, changes)
+        state = await repository.aread(scope)
+        assert state.pending[claimed.id].status == "claimed"
+        assert list(state.records) == [first.id]

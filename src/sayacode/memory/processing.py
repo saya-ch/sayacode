@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from collections.abc import Callable, Mapping, MutableSequence, Sequence
 from dataclasses import replace
@@ -19,9 +18,14 @@ from ..agent import models
 from ..config import Profile
 from .evidence import TurnEvidence, collect_turn_evidence
 from .learning import MemoryLearner, MemoryLearningTasks
-from .privacy import contains_secret, extraction_evidence, redact_secrets
+from .privacy import (
+    contains_secret,
+    extraction_evidence,
+    parse_tool_result,
+    redact_secrets,
+)
 from .records import MemoryChange, MemoryJob, MemoryScope, MemorySource
-from .repository import MemoryRepository
+from .repository import MAX_JOB_ATTEMPTS, MemoryRepository
 from .retrieval import _file_digest, _workspace_file
 
 if TYPE_CHECKING:
@@ -274,11 +278,8 @@ class MemoryLearningCoordinator:
                 target = _workspace_file(workspace, relative_path)
                 if target is None:
                     continue
-                try:
-                    result = json.loads(message.content) if isinstance(message.content, str) else {}
-                except json.JSONDecodeError:
-                    result = {}
-                read_digest = result.get("sha256") if isinstance(result, dict) else None
+                result = parse_tool_result(message.content) or {}
+                read_digest = result.get("sha256")
                 if (
                     not isinstance(read_digest, str)
                     or len(read_digest) != 64
@@ -327,8 +328,10 @@ class MemoryLearningCoordinator:
                     return
                 profile = self._profile_for_source(job.source)
                 if profile is None:
-                    await self.repository.arelease(scope, job, "model_changed")
-                    return
+                    # 模型配置已变或已删除，来源无法按原身份整理，直接结束以免阻塞队头。
+                    if not await self.repository.ainvalidate(scope, job, "model_changed"):
+                        return
+                    continue
                 evidence, _ = await self._source_evidence(job.source)
                 safe_evidence = extraction_evidence(evidence, self._configured_keys())
                 snapshot = await self.repository.aread(scope)
@@ -398,7 +401,11 @@ class MemoryLearningCoordinator:
                 await asyncio.shield(self.repository.arelease(scope, job, "cancelled"))
                 raise
             except Exception as exc:
-                await self.repository.arelease(scope, job, "extract_failed")
+                terminal = job.attempts >= MAX_JOB_ATTEMPTS
+                if terminal:
+                    failed = await self.repository.afail(scope, job, "extract_failed")
+                else:
+                    failed = await self.repository.arelease(scope, job, "extract_failed")
                 await self.app.audit.append(
                     "memory.failed",
                     thread_id=job.source.thread_id,
@@ -412,6 +419,10 @@ class MemoryLearningCoordinator:
                         "error_type": type(exc).__name__,
                     }
                 )
+                if not failed:
+                    return
+                if terminal:
+                    continue
                 return
 
     async def _source_can_learn(self, source: MemorySource) -> bool:
@@ -434,11 +445,12 @@ class MemoryLearningCoordinator:
     ) -> MemoryJob | None:
         """用户作用域可能含同仓库其他路径的来源，只领取本工作区的线程。"""
         snapshot = await self.repository.aread(scope)
+        project_id = self._scopes()[1].identity
         pending = sorted(snapshot.pending.values(), key=lambda item: (item.source.order, item.id))
         for candidate in pending:
             if source_ref is not None and candidate.source.ref != source_ref:
                 continue
-            if candidate.source.project_id != self._scopes()[1].identity:
+            if candidate.source.project_id != project_id:
                 continue
             thread = await self.app.runtime.get_thread(candidate.source.thread_id)
             if thread is None or Path(str(thread.get("workspace") or "")).resolve() != self.app.workspace:
