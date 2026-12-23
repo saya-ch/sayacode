@@ -161,6 +161,8 @@ async def test_local_auth_csrf_and_static(tmp_path: Path) -> None:
         index = await client.get("/workspaces/w1")
         assert "WebUI" in index.text
         assert index.headers["cache-control"] == "no-cache"
+        assert "default-src 'self'" in index.headers["content-security-policy"]
+        assert "script-src 'self'" in index.headers["content-security-policy"]
         asset = await client.get("/assets/app.js")
         assert asset.status_code == 200
         assert "immutable" in asset.headers["cache-control"]
