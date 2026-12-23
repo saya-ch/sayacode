@@ -91,6 +91,7 @@ def test_cleanup_preserves_unapplied_or_changed_worktree(tmp_path: Path) -> None
     manager.remove(record)
     assert not child.exists()
     assert (root / "sample.txt").read_text(encoding="utf-8") == "child edit\n"
+    assert record.branch and git(root, "branch", "--list", record.branch) == ""
 
 
 def test_git_external_diff_is_not_used_for_snapshot_or_delivery(tmp_path: Path) -> None:
@@ -678,3 +679,119 @@ async def test_old_reviewer_task_is_persisted_as_manual_approval(tmp_path: Path)
         assert (await runtime.store.aget(TASK_NAMESPACE, record.task_id)).value[
             "trust_level"
         ] == "ask"
+
+
+
+@pytest.mark.asyncio
+async def test_remove_worktree_stops_background_commands_and_runs_cleanup(tmp_path: Path) -> None:
+    import os
+    from types import SimpleNamespace
+
+    from langchain.tools import ToolRuntime
+
+    from sayacode.approvals import Policy
+    from sayacode.tools.shell import poll_background_command, start_background_command
+
+    root = repository(tmp_path)
+    manager = WorktreeManager(tmp_path / "worktrees")
+    record = builder_record(root, manager, "cleanup-bg")
+    record.status = "completed"
+    async with await AgentRuntime.open(tmp_path / "state") as runtime:
+        cleaned: list[str] = []
+
+        async def on_cleanup(item: TaskRecord) -> None:
+            cleaned.append(item.task_id)
+
+        tasks = TaskManager(runtime.store, manager, on_cleanup=on_cleanup)
+        await runtime.store.aput(TASK_NAMESPACE, record.task_id, record.to_store_dict(), index=False)
+        context = SimpleNamespace(
+            workspace=Path(record.task_workspace or ""),
+            output_dir=tmp_path / "outputs",
+            trust_level="ask",
+            policy=Policy(trust_level="ask"),
+            session_id=record.thread_id,
+            task_id=record.task_id,
+            output_limit_bytes=4096,
+        )
+        tool_runtime = ToolRuntime(
+            state={},
+            context=context,
+            config={},
+            stream_writer=lambda _: None,
+            tool_call_id="cleanup-bg-test",
+            store=None,
+        )
+        command = "Start-Sleep -Seconds 30" if os.name == "nt" else "sleep 30"
+        started = await start_background_command.coroutine(command=command, runtime=tool_runtime)
+        removed = await tasks.remove_worktree(record.task_id)
+        assert removed.delivery_state == "cleaned"
+        assert cleaned == [record.task_id]
+        with pytest.raises(KeyError):
+            await poll_background_command.coroutine(
+                job_id=started["job_id"], runtime=tool_runtime
+            )
+
+
+@pytest.mark.asyncio
+async def test_reconcile_orphans_preserves_tasks_owned_by_live_instance(tmp_path: Path) -> None:
+    release = asyncio.Event()
+
+    async def runner(_record: TaskRecord, _control: object) -> str:
+        await release.wait()
+        return "done"
+
+    async with await AgentRuntime.open(tmp_path / "state") as runtime:
+        first = TaskManager(runtime.store, WorktreeManager(tmp_path / "w1"))
+        second = TaskManager(runtime.store, WorktreeManager(tmp_path / "w2"))
+        record = await first.spawn(
+            parent_thread_id=None,
+            role="planner",
+            prompt="wait",
+            workspace=tmp_path,
+            worktree_enabled=False,
+            runner=runner,
+        )
+        recovered = await second.reconcile_orphans()
+        assert record.task_id not in {item.task_id for item in recovered}
+        assert (await second.get(record.task_id)).status in {"pending", "running"}
+        release.set()
+        await first.wait(record.task_id)
+        dead = TaskRecord(
+            task_id="dead-owner",
+            thread_id="task-dead-owner",
+            parent_thread_id=None,
+            role="planner",
+            prompt="stale",
+            workspace=str(tmp_path),
+            worktree_enabled=False,
+            status="running",
+            owner_id="dead-instance",
+            owner_pid=99999999,
+        )
+        await runtime.store.aput(TASK_NAMESPACE, dead.task_id, dead.to_store_dict(), index=False)
+        orphaned = await second.reconcile_orphans()
+        assert [item.task_id for item in orphaned] == ["dead-owner"]
+        assert (await second.get("dead-owner")).status == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_task_list_paginates_beyond_five_hundred(tmp_path: Path) -> None:
+    async with await AgentRuntime.open(tmp_path / "state") as runtime:
+        tasks = TaskManager(runtime.store, WorktreeManager(tmp_path / "worktrees"))
+        for index in range(505):
+            record = TaskRecord(
+                task_id=f"task-{index:03d}",
+                thread_id=f"task-task-{index:03d}",
+                parent_thread_id=None,
+                role="planner",
+                prompt="p",
+                workspace=str(tmp_path),
+                worktree_enabled=False,
+                status="completed",
+                updated_at=f"2026-01-01T00:{index // 60:02d}:{index % 60:02d}+00:00",
+            )
+            await runtime.store.aput(
+                TASK_NAMESPACE, record.task_id, record.to_store_dict(), index=False
+            )
+        listed = await tasks.list(workspace=tmp_path)
+        assert len(listed) == 505

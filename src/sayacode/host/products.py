@@ -405,6 +405,10 @@ class ProductOperations:
         # 记忆服务实现撤销与待处理来源重启，不能直接改 Config 字段。
         app = await self._app_for_workspace(workspace_id)
         result = await app.memory.settings(dict(patch))
+        if result.get("enabled") and ("enabled" in patch or patch.get("learn") == "auto"):
+            for other in getattr(self, "_apps", {}).values():
+                if other is not app:
+                    await other.memory.resume_pending()
         self._invalidate_handles()
         return result
 

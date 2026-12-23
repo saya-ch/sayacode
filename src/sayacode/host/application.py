@@ -85,7 +85,11 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
         self.workspaces = WorkspaceRegistry(runtime.store)
         self.attachments = AttachmentStore(paths.home)
         self.events = EventHub()
-        self.tasks = TaskManager(runtime.store, WorktreeManager(paths.worktrees))
+        self.tasks = TaskManager(
+            runtime.store,
+            WorktreeManager(paths.worktrees),
+            on_cleanup=self._cleanup_task_workspace,
+        )
         self._apps: dict[str, SayacodeApp] = {}
         self._app_lock = asyncio.Lock()
         self._run_creation_locks: dict[str, asyncio.Lock] = {}
@@ -120,6 +124,13 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
         except BaseException:
             await host.aclose()
             raise
+
+    async def _cleanup_task_workspace(self, record: TaskRecord) -> None:
+        workspace = record.task_workspace or record.worktree_root
+        if not workspace:
+            return
+        for app in list(self._apps.values()):
+            await app.mcp.close_workspace(Path(workspace))
 
     async def aclose(self) -> None:
         if self._closed:
@@ -438,6 +449,10 @@ class WebHost(SessionOperations, ProductOperations, RunActions):
                 raise RuntimeError("尚无可用工作区")
             app = await self._app_for_workspace(self.initial_workspace_id)
             await app.memory.settings({"enabled": patch["memory_enabled"]})
+            if patch["memory_enabled"]:
+                for other in list(self._apps.values()):
+                    if other is not app:
+                        await other.memory.resume_pending()
         if selected is not None:
             self.config.default_trust = selected
         if language is not None:

@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+from weakref import WeakSet
 
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphDrained
@@ -24,6 +26,7 @@ from langgraph.runtime import RunControl
 from ..agent.events import _final_text
 from ..config import Profile
 from ..prompts import build_delegated_task_prompt, normalize_agent_role
+from ..tools.shell import close_background_commands
 from .records import SettlementNoticeStatus, TaskError, TaskPaused, TaskRecord, task_title
 from .worktree import WorktreeManager
 
@@ -35,6 +38,39 @@ TaskRunner = Callable[[TaskRecord, RunControl], Awaitable[str | None]]
 TaskNotice = Callable[[TaskRecord], Awaitable[SettlementNoticeStatus]]
 TaskIdle = Callable[[TaskRecord], Awaitable[None]]
 _logger = logging.getLogger(__name__)
+_LIVE_MANAGERS: WeakSet["TaskManager"] = WeakSet()
+
+
+def _pid_alive(pid: int) -> bool:
+    """判断其他进程是否仍存活；Windows 不使用会误杀进程的 os.kill(pid, 0)。"""
+    if pid <= 0:
+        return False
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+    if psutil is not None:
+        try:
+            return bool(psutil.pid_exists(pid))
+        except Exception:
+            return False
+    if os.name == "nt":
+        import ctypes
+
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 class TaskManager:
@@ -53,12 +89,16 @@ class TaskManager:
         on_update: Callable[[TaskRecord], Awaitable[None] | None] | None = None,
         on_settled: TaskNotice | None = None,
         on_idle: TaskIdle | None = None,
+        on_cleanup: Callable[[TaskRecord], Awaitable[None] | None] | None = None,
     ) -> None:
         self.store = store
         self.worktrees = worktrees
         self.on_update = on_update
         self.on_settled = on_settled
         self.on_idle = on_idle
+        self.on_cleanup = on_cleanup
+        self.instance_id = f"{os.getpid()}-{uuid4().hex}"
+        _LIVE_MANAGERS.add(self)
         self._active: dict[str, tuple[asyncio.Task[None], RunControl]] = {}
         self._resume_lock = asyncio.Lock()
 
@@ -102,6 +142,8 @@ class TaskManager:
             profile_snapshot=deepcopy(profile_snapshot) if profile_snapshot is not None else None,
             context_snapshot=deepcopy(context_snapshot) if context_snapshot is not None else None,
             trust_level=trust_level,
+            owner_id=self.instance_id,
+            owner_pid=os.getpid(),
         )
         if worktree_enabled:
             snapshot = self.worktrees.create(task_id, workspace)
@@ -146,6 +188,8 @@ class TaskManager:
             if prompt is not None:
                 record.pending_input = prompt
             record.auto_wake_suspended = False
+            record.owner_id = self.instance_id
+            record.owner_pid = os.getpid()
             # 新轮次已经占用任务，旧 idle 只属于上一轮，不能在这里推进队列。
             record.status = "pending"
             await self._save(record)
@@ -316,13 +360,29 @@ class TaskManager:
         records = [await self._restore_record(data) for data in stored_records]
         recovered: list[TaskRecord] = []
         for record in records:
-            if record.task_id not in self._active and record.status in {
+            if record.task_id in self._active or record.status not in {
                 "pending",
                 "running",
                 "stopping",
             }:
-                recovered.append(await self._mark_orphaned(record))
+                continue
+            if self._owner_alive(record):
+                continue
+            recovered.append(await self._mark_orphaned(record))
         return recovered
+
+    def _owner_alive(self, record: TaskRecord) -> bool:
+        """其他存活实例拥有的任务不标为孤儿；无归属记录的旧任务照常回收。"""
+        if not record.owner_id or record.owner_pid is None:
+            return False
+        if record.owner_id == self.instance_id:
+            return False
+        if record.owner_pid == os.getpid():
+            for manager in list(_LIVE_MANAGERS):
+                if manager.instance_id == record.owner_id:
+                    return record.task_id in manager._active
+            return False
+        return _pid_alive(record.owner_pid)
 
     async def reconcile_settled_notifications(
         self, *, workspace: Path | None = None
@@ -426,8 +486,17 @@ class TaskManager:
         参数与返回，入参是可选工作区过滤，返回档案列表。
         调用约束，给工作区就只留路径完全匹配的，不做子目录模糊匹配。
         坑点是一次最多读五百条，超了需要分页思路另查。"""
-        entries = await self.store.asearch(TASK_NAMESPACE, limit=500)
-        result = [await self._restore_record(entry.value) for entry in entries]
+        result: list[TaskRecord] = []
+        offset = 0
+        while True:
+            entries = await self.store.asearch(TASK_NAMESPACE, limit=500, offset=offset)
+            if not entries:
+                break
+            for entry in entries:
+                result.append(await self._restore_record(entry.value))
+            if len(entries) < 500:
+                break
+            offset += len(entries)
         if workspace is not None:
             expected = str(workspace.resolve())
             result = [record for record in result if record.workspace == expected]
@@ -480,6 +549,30 @@ class TaskManager:
             raise TaskError("Stop a running task before removing its worktree")
         if record.status in {"pending", "running", "stopping"}:
             raise TaskError("Task completion is unconfirmed; reconcile it before cleanup")
+        self.worktrees.ensure_removable(record)
+        try:
+            await close_background_commands(
+                session_id=record.thread_id,
+                task_id=record.task_id,
+                workspace=record.task_workspace or record.worktree_root,
+            )
+        except Exception as exc:
+            _logger.warning(
+                "清理任务工作区后台命令失败：task_id=%s error_type=%s",
+                record.task_id,
+                type(exc).__name__,
+            )
+        if self.on_cleanup is not None:
+            try:
+                result = self.on_cleanup(record)
+                if result is not None:
+                    await result
+            except Exception as exc:
+                _logger.warning(
+                    "清理任务工作区资源失败：task_id=%s error_type=%s",
+                    record.task_id,
+                    type(exc).__name__,
+                )
         self.worktrees.remove(record)
         record.delivery_state = "cleaned"
         record.task_workspace = None

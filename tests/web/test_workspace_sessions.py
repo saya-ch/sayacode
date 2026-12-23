@@ -188,3 +188,63 @@ async def test_browser_directory_and_delete_routes_use_local_auth(tmp_path: Path
             assert deleted.json()["deleted"] is True
     finally:
         await host.aclose()
+
+
+
+async def test_delete_session_revokes_pending_memory_and_stops_background_commands(
+    tmp_path: Path,
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    from langchain.tools import ToolRuntime
+
+    from sayacode.approvals import Policy
+    from sayacode.memory.records import MemorySource
+    from sayacode.tools.shell import poll_background_command, start_background_command
+
+    host = await _configured_host(tmp_path)
+    try:
+        identity = host.initial_workspace_id
+        assert identity is not None
+        app = await host._app_for_workspace(identity)
+        thread_id = app.session_id
+        user_scope, _ = app.memory.repository.scopes_for(app.workspace)
+        await app.memory.repository.aenqueue(
+            user_scope,
+            MemorySource(
+                ref="turn:delete:user-1",
+                kind="user",
+                order="2026-01-01T00:00:00+00:00",
+                thread_id=thread_id,
+            ),
+        )
+        assert (await app.memory.repository.aread(user_scope)).pending
+        context = SimpleNamespace(
+            workspace=app.workspace,
+            output_dir=tmp_path / "outputs",
+            trust_level="ask",
+            policy=Policy(trust_level="ask"),
+            session_id=thread_id,
+            task_id="",
+            output_limit_bytes=4096,
+        )
+        tool_runtime = ToolRuntime(
+            state={},
+            context=context,
+            config={},
+            stream_writer=lambda _: None,
+            tool_call_id="delete-bg-test",
+            store=None,
+        )
+        command = "Start-Sleep -Seconds 30" if os.name == "nt" else "sleep 30"
+        started = await start_background_command.coroutine(command=command, runtime=tool_runtime)
+        result = await host.delete_session(thread_id)
+        assert result["deleted"] is True
+        assert (await app.memory.repository.aread(user_scope)).pending == {}
+        with pytest.raises(KeyError):
+            await poll_background_command.coroutine(
+                job_id=started["job_id"], runtime=tool_runtime
+            )
+    finally:
+        await host.aclose()

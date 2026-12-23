@@ -160,3 +160,41 @@ async def test_removed_model_still_allows_checkpoint_history_read(tmp_path: Path
         assert (await reopened.thread_snapshot(thread_id))["trust_level"] == "read_only"
     finally:
         await reopened.aclose()
+
+
+
+async def test_hook_audit_filters_by_workspace(tmp_path: Path) -> None:
+    host = await _configured_host(tmp_path)
+    second_dir = tmp_path / "second"
+    second_dir.mkdir()
+    try:
+        assert host.initial_workspace_id is not None
+        second = await host.create_workspace(str(second_dir), "Second")
+        first_app = await host._app_for_workspace(host.initial_workspace_id)
+        second_app = await host._app_for_workspace(second["id"])
+        await first_app.audit.append(
+            "hook",
+            thread_id=first_app.session_id,
+            details={
+                "event": "PreToolUse",
+                "name": "first-hook",
+                "source": "user",
+                "workspace": str(first_app.workspace),
+            },
+        )
+        await second_app.audit.append(
+            "hook",
+            thread_id=second_app.session_id,
+            details={
+                "event": "PreToolUse",
+                "name": "second-hook",
+                "source": "user",
+                "workspace": str(second_app.workspace),
+            },
+        )
+        first_rows = await host.hook_audit(host.initial_workspace_id)
+        second_rows = await host.hook_audit(second["id"])
+        assert [row["name"] for row in first_rows] == ["first-hook"]
+        assert [row["name"] for row in second_rows] == ["second-hook"]
+    finally:
+        await host.aclose()

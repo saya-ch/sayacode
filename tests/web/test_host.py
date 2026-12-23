@@ -467,3 +467,30 @@ async def test_web_migrates_saved_jev_session_to_manual_approval(tmp_path: Path)
         )
     finally:
         await reopened.aclose()
+
+
+
+async def test_enabling_memory_applies_to_existing_workspace_apps(tmp_path: Path) -> None:
+    first_root = tmp_path / "first"
+    first_root.mkdir()
+    second_root = tmp_path / "second"
+    second_root.mkdir()
+    host = await WebHost.open(first_root, home=tmp_path / "home")
+    try:
+        second = await host.create_workspace(str(second_root), "Second")
+        first_app = await host._app_for_workspace(host.initial_workspace_id or "")
+        second_app = await host._app_for_workspace(second["id"])
+        resumed: list[bool] = []
+        original = second_app.memory.resume_pending
+
+        async def track() -> None:
+            resumed.append(True)
+            await original()
+
+        second_app.memory.resume_pending = track  # type: ignore[method-assign]
+        await host.update_settings({"memory_enabled": True})
+        assert first_app.config.memory.enabled is True
+        assert second_app.config.memory.enabled is True
+        assert resumed
+    finally:
+        await host.aclose()

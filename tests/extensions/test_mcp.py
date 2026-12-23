@@ -146,3 +146,54 @@ async def test_project_mcp_trust_approval_and_untrust_use_the_official_adapter(
         assert str(workspace) not in (await app.repository.load()).trusted_mcp_projects
     finally:
         await app.aclose()
+
+
+
+async def test_workspace_stack_cache_is_locked_and_close_workspace_releases_it(
+    tmp_path, monkeypatch
+) -> None:
+    import asyncio
+
+    from sayacode.config import Config
+
+    created: list[object] = []
+    closed: list[object] = []
+
+    class FakeAdapter:
+        def __init__(self, _config):
+            self.config = _config
+
+        async def __aenter__(self):
+            await asyncio.sleep(0.05)
+            created.append(self)
+            return self
+
+        async def __aexit__(self, *args):
+            closed.append(self)
+            return False
+
+        async def list_tools(self):
+            return []
+
+    monkeypatch.setattr("langchain.mcp.MCPAdapter", FakeAdapter)
+    main = tmp_path / "main"
+    main.mkdir()
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    registry = MCPRegistry(
+        main,
+        Config(mcp_servers={"demo": {"command": "demo-server"}}),
+        save_config=lambda: asyncio.sleep(0),
+        invalidate=lambda: None,
+    )
+    first, second = await asyncio.gather(
+        registry.tools_for_workspace(sub), registry.tools_for_workspace(sub)
+    )
+    assert first == [] and second == []
+    assert len(created) == 1
+    await registry.close_workspace(sub)
+    assert len(closed) == 1
+    await registry.tools_for_workspace(sub)
+    assert len(created) == 2
+    await registry.close()
+    assert len(closed) == 2

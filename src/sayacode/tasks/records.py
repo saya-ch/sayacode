@@ -68,6 +68,8 @@ class TaskRecord:
     unconfirmed_effects: bool = False
     recovery_note: str | None = None
     turn_seq: int = 0
+    owner_id: str | None = None
+    owner_pid: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """做什么，返回界面和任务工具可用的任务视图。
